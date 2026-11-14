@@ -100,6 +100,37 @@ def test_homography_matches_opencv_and_recovers_points():
     assert calib.reprojection_error(h, src, noisy).mean() < 2.0
 
 
+def test_hold_collector_waits_for_stillness():
+    rng = np.random.default_rng(9)
+    c = calib.HoldCollector(hold=0.9, max_spread=0.006)  # 판정 로직 자체를 엄격한 값으로 검사
+    t, out = 0.0, None
+    for i in range(30):  # 1초 동안 크게 움직임 -> 확정되면 안 된다
+        t += 1 / 30
+        assert c.add((0.3 + 0.01 * i, 0.5), t) is None
+    for _ in range(40):  # 멈춰서 미세하게 떨림 -> 약 0.9초 뒤 확정
+        t += 1 / 30
+        out = c.add((0.6 + rng.normal(0, 0.002), 0.4 + rng.normal(0, 0.002)), t)
+        if out:
+            break
+    assert out is not None and abs(out[0] - 0.6) < 0.003 and abs(out[1] - 0.4) < 0.003
+    assert c.add(None, t + 0.1) is None and c.progress == 0.0  # 손을 놓치면 처음부터
+
+
+def test_nine_point_calibration_maps_fingertip_to_screen():
+    """카메라 손끝 좌표(정규화)와 화면 표적 9쌍으로 H 를 구하면 사이 지점도 맞게 옮겨야 한다."""
+    targets = calib.grid_targets(1440, 900)
+    h_true = np.array([[3000.0, 150, -1900], [-80, 2400, -350], [0.05, 0.1, 1]])  # 카메라 -> 화면(원근 포함)
+    h_inv = np.linalg.inv(h_true)
+    cam = calib.apply_homography(h_inv, np.array(targets))           # 각 표적을 가리킬 때의 손끝
+    rng = np.random.default_rng(10)
+    cam_noisy = cam + rng.normal(0, 0.001, cam.shape)                # 손끝 측정 잡음
+    h = calib.find_homography(cam_noisy, targets)
+    assert calib.reprojection_error(h, cam_noisy, targets).mean() < 6
+    probe_screen = np.array([[400.0, 300], [1000, 650]])
+    probe_cam = calib.apply_homography(h_inv, probe_screen)
+    assert np.abs(calib.apply_homography(h, probe_cam) - probe_screen).max() < 8
+
+
 def test_otsu_matches_opencv():
     rng = np.random.default_rng(6)
     vals = np.r_[rng.normal(0.25, 0.05, 3000), rng.normal(0.7, 0.07, 2000)].clip(0, 1)

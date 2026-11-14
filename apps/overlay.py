@@ -3,17 +3,19 @@
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
 - 손끝 검출기: classic(직접 구현한 고전 영상처리, 기본) 또는 mediapipe(비교용 베이스라인).
 - 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
-- 카메라 좌표 -> 화면 좌표는 지금은 카메라 안의 사각형(ROI)을 화면 전체로 늘리는 선형 대응이다.
-  9점 캘리브레이션이 들어오면 map_to_screen() 만 바꾸면 된다.
+- 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
+  카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
 
 조작(컨트롤 창이 선택된 상태에서):
   q/ESC 종료, Space 레이저 켜기/끄기, p 미리보기, g 검지 조건 켜기/끄기
+  c 9점 캘리브레이션 시작(진행 중 ESC 로 취소), x 캘리브레이션 지우기
   (classic) b 배경 저장(손 빼고), s 피부색 샘플(하늘색 상자에 손바닥)
 실행 예: python -m apps.overlay                       (classic, 주 모니터)
         python -m apps.overlay --detector mediapipe
         python -m apps.overlay --screen 1             (두 번째 모니터, 예: 프로젝터 확장 화면)
 """
 import argparse
+import json
 import math
 import random
 import signal
@@ -24,12 +26,13 @@ from collections import deque
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap, QRadialGradient
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from apps.common import (DEFAULT_REGION, POINT_ROI, SAMPLE_BOX, SKIN_PATH, draw_detection, norm_rect_px,
+from apps.common import (DATA, DEFAULT_REGION, POINT_ROI, SAMPLE_BOX, SKIN_PATH, draw_detection, norm_rect_px,
                          open_camera, proc_to_frame)
+from pointer.calib import HoldCollector, apply_homography, find_homography, grid_targets, reprojection_error
 from pointer.detector import ClassicDetector
 from pointer.filters import OneEuro2D
 from pointer.segment import SkinModel
@@ -40,6 +43,13 @@ GLOW_RADIUS = 34     # 레이저 빛 번짐 반경(px)
 PREVIEW_WIDTH = 960  # 미리보기 원본 폭. 창 크기에 맞춰 Qt 에서 축소/확대한다
 # 1€ 필터(화면 px 단위). min_cutoff 를 낮추면 정지 시 떨림이 줄고, beta 를 높이면 빠른 움직임 지연이 준다
 EURO_MIN_CUTOFF = 1.0
+CALIB_PATH = DATA / "calibration.json"
+CALIB_RADIUS = 0.07     # 레이저가 표적에서 화면 짧은 변의 7% 안에 있어야 합격(1440x900 이면 63px)
+CALIB_COOLDOWN = 0.6    # 표적 하나를 끝낸 뒤 손을 옮길 시간(s). 이 동안은 수집하지 않는다
+CALIB_MIN_SEP = 0.025   # 새 점이 이미 기록한 점과 이보다 가까우면(정규화) 같은 자리로 보고 버린다
+CALIB_MAX_ERR = 0.08  # 평균 재투영 오차가 화면 대각선의 8% 를 넘으면 실패로 보고 저장하지 않는다
+# 미리보기에 캘리브레이션 영역을 그릴 때 바깥 8점을 도는 순서(3x3 격자, 행 우선 번호)
+RING = [0, 1, 2, 5, 8, 7, 6, 3]
 EURO_BETA = 0.007
 
 
@@ -66,6 +76,7 @@ class Tracker(threading.Thread):
         self.bg_capturing = False
         self.active = False
         self.fingers = 0
+        self.calib_cam_pts = None   # 캘리브레이션 때 모은 손끝 카메라 좌표(미리보기 표시용)
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.tip = None          # (x, y) 정규화 좌표, 좌우 반전된 화면 기준
@@ -129,8 +140,15 @@ class Tracker(threading.Thread):
         k = PREVIEW_WIDTH / w
         img = cv2.resize(frame, (PREVIEW_WIDTH, int(h * k)))
         ph, pw = img.shape[:2]
-        p0, p1 = norm_rect_px(self.roi, pw, ph)
-        cv2.rectangle(img, p0, p1, (0, 220, 255), 3)                 # 노란 ROI(화면 대응 영역)
+        cam_pts = self.calib_cam_pts
+        if cam_pts is not None and len(cam_pts) == 9:
+            ring = np.array([[cam_pts[i][0] * pw, cam_pts[i][1] * ph] for i in RING], np.int32)
+            cv2.polylines(img, [ring], True, (0, 255, 0), 3)        # 초록: 캘리브레이션된 화면 영역
+        else:
+            p0, p1 = norm_rect_px(self.roi, pw, ph)
+            cv2.rectangle(img, p0, p1, (0, 220, 255), 3)             # 노란 ROI(화면 대응 영역)
+        for x, y in (cam_pts or []):
+            cv2.circle(img, (int(x * pw), int(y * ph)), 6, (0, 255, 0), -1)
         if classic:
             r0, r1 = norm_rect_px(self.detector.region, pw, ph)
             cv2.rectangle(img, r0, r1, (200, 200, 200), 1)          # 손 탐색 영역
@@ -147,12 +165,32 @@ class Tracker(threading.Thread):
             return self.tip, self.tip_time, self.active, self.preview, self.fps
 
 
-def map_to_screen(tip, roi, width, height):
-    """카메라 ROI 안의 정규화 좌표 -> 화면 픽셀. (2단계에서 캘리브레이션 결과로 교체)"""
+def map_to_screen(tip, roi, width, height, homography=None):
+    """카메라 정규화 좌표 -> 화면 픽셀.
+
+    캘리브레이션 호모그래피가 있으면 그것을, 없으면 ROI 사각형을 화면 전체로 늘리는 선형 대응을 쓴다.
+    """
+    if homography is not None:
+        x, y = apply_homography(homography, tip)
+        return QPointF(min(max(x, 0.0), width), min(max(y, 0.0), height))
     x0, y0, x1, y1 = roi
     u = min(max((tip[0] - x0) / (x1 - x0), 0.0), 1.0)
     v = min(max((tip[1] - y0) / (y1 - y0), 0.0), 1.0)
     return QPointF(u * width, v * height)
+
+
+def load_calibration(width, height):
+    """저장된 캘리브레이션. 화면 크기가 다르면(다른 모니터) 쓰지 않는다."""
+    if not CALIB_PATH.exists():
+        return None, None
+    try:
+        d = json.loads(CALIB_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    if (d.get("width"), d.get("height")) != (width, height):
+        print(f"저장된 캘리브레이션은 {d.get('width')}x{d.get('height')} 화면용이라 쓰지 않습니다.")
+        return None, None
+    return np.array(d["H"], float), d
 
 
 class LaserOverlay(QWidget):
@@ -175,6 +213,7 @@ class LaserOverlay(QWidget):
         self.enabled = True
         self.last_t = time.perf_counter()
         self.dirty = None                # 직전에 그린 영역(지울 때 필요)
+        self.calib_view = None           # 캘리브레이션 중이면 표적/진행 상태(dict)
 
     def step(self, target, visible):
         """렌더 타이머마다 호출. target 쪽으로 부드럽게 이동하고 페이드를 갱신한다."""
@@ -198,6 +237,10 @@ class LaserOverlay(QWidget):
         else:
             self.trail.clear()
 
+        if self.calib_view is not None:
+            self.update()  # 캘리브레이션 화면은 전체를 다시 그린다
+            self.dirty = None
+            return
         # 전체화면 대신 레이저 주변만 다시 그린다(이전 위치도 지워야 하므로 합집합).
         rect = self._bounds()
         region = rect if self.dirty is None else (rect.united(self.dirty) if rect else self.dirty)
@@ -215,6 +258,12 @@ class LaserOverlay(QWidget):
                      int(max(xs) - min(xs) + 2 * m), int(max(ys) - min(ys) + 2 * m))
 
     def paintEvent(self, _):
+        if self.calib_view is not None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_calibration(p, self.calib_view)
+            p.end()
+            return
         if self.pos is None or self.alpha <= 0.01:
             return
         p = QPainter(self)
@@ -233,6 +282,62 @@ class LaserOverlay(QWidget):
         self._glow(p, self.pos, radius=GLOW_RADIUS * flicker, strength=0.55 * self.alpha, core=False)
         self._glow(p, self.pos, radius=11 * flicker, strength=1.0 * self.alpha, core=True)
         p.end()
+
+    def _paint_calibration(self, p, cv):
+        """반투명하게 화면을 어둡게 하고, 현재 표적과 진행 링, 안내 문구를 그린다."""
+        p.fillRect(self.rect(), QColor(0, 0, 0, 90))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(80, 220, 120))
+        for x, y in cv["done"]:
+            p.drawEllipse(QPointF(x, y), 7, 7)
+        i, targets = cv["index"], cv["targets"]
+        if i < len(targets):
+            c = QPointF(*targets[i])
+            r = cv["radius"]
+            inside = cv["inside"]
+            p.setPen(QPen(QColor(80, 220, 120, 230) if inside else QColor(255, 255, 255, 150), 2,
+                          Qt.PenStyle.SolidLine if inside else Qt.PenStyle.DashLine))
+            p.setBrush(QColor(80, 220, 120, 45) if inside else Qt.BrushStyle.NoBrush)
+            p.drawEllipse(c, r, r)                  # 허용 범위: 레이저가 이 안에 있어야 링이 찬다
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 220), 2))
+            p.drawEllipse(c, 28, 28)
+            p.drawLine(c + QPointF(-42, 0), c + QPointF(-14, 0))
+            p.drawLine(c + QPointF(14, 0), c + QPointF(42, 0))
+            p.drawLine(c + QPointF(0, -42), c + QPointF(0, -14))
+            p.drawLine(c + QPointF(0, 14), c + QPointF(0, 42))
+            if cv["progress"] > 0:
+                p.setPen(QPen(QColor(80, 220, 120), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawArc(QRectF(c.x() - 36, c.y() - 36, 72, 72), 90 * 16, -int(360 * 16 * cv["progress"]))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 40, 40))
+            p.drawEllipse(c, 8, 8)
+        cur = cv.get("cursor")
+        if cur is not None:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(0, 0, 0, 160), 7))
+            p.drawEllipse(cur, 18, 18)
+            p.setPen(QPen(QColor(255, 60, 60), 4))
+            p.drawEllipse(cur, 18, 18)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 60, 60))
+            p.drawEllipse(cur, 3, 3)
+        lines = [f"캘리브레이션 {min(i + 1, len(targets))} / {len(targets)}",
+                 "레이저(빨간 원)를 표적의 큰 원 안에 넣고 1초 멈추세요 (ESC 취소)", cv["hint"]]
+        font = QFont()
+        font.setPointSize(18)
+        font.setBold(True)
+        p.setFont(font)
+        y = self.height() * 0.28 - 60  # 위쪽 표적 줄(10%)과 가운데 줄(50%) 사이: 표적과 안 겹친다
+        for text in lines:
+            if not text:
+                continue
+            rect = QRectF(0, y, self.width(), 40)
+            p.setPen(QColor(0, 0, 0, 200))
+            p.drawText(rect.translated(2, 2), Qt.AlignmentFlag.AlignHCenter, text)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(rect, Qt.AlignmentFlag.AlignHCenter, text)
+            y += 40
 
     @staticmethod
     def _glow(p, center, radius, strength, core):
@@ -260,7 +365,14 @@ class ControlWindow(QWidget):
         self.gate, self.classic = gate, classic
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
-        self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건"
+        geo = overlay.geometry()
+        self.homography, info = load_calibration(geo.width(), geo.height())
+        self.calib_err = info["mean_err_px"] if info else None
+        tracker.calib_cam_pts = info["cam"] if info else None
+        self.cal = None                    # 캘리브레이션 진행 상태
+        self.notice, self.notice_until = "", 0.0
+        self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
+                            "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색)" if classic else ")"))
         self.video = QLabel("카메라 준비 중...")
         # 창 크기를 바꾸면 미리보기도 비율을 유지하며 따라 커진다(최대화 가능)
@@ -287,11 +399,14 @@ class ControlWindow(QWidget):
         tip, tip_time, active, preview, fps = self.tracker.latest()
         found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
         visible = found and (active or not self.gate)
+        if self.cal is not None:
+            self._calibration_step(tip if visible else None, tip_time, found)
+            visible = False
         if visible:
             if tip_time != self.last_sample_t:  # 새 카메라 샘플이 왔을 때만 필터 갱신
                 self.last_sample_t = tip_time
                 geo = self.overlay.geometry()
-                raw = map_to_screen(tip, self.roi, geo.width(), geo.height())
+                raw = map_to_screen(tip, self.roi, geo.width(), geo.height(), self.homography)
                 x, y = self.euro(raw.x(), raw.y(), tip_time)
                 self.target = QPointF(x, y)
         else:
@@ -315,13 +430,128 @@ class ControlWindow(QWidget):
                   else "배경 있음" if det is not None and det.bg.ready else "배경 없음(b)")
             extra = f" · {bg} · 손가락 {self.tracker.fingers}"
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
+        if self.homography is not None:
+            mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
+        else:
+            mapping = "캘리브레이션 없음(c): 노란 사각형 안에서 움직이면 화면 전체에 대응"
+        notice = f"\n{self.notice}" if time.perf_counter() < self.notice_until else ""
         self.status.setText(f"카메라 {fps:.1f} fps · {hand} · 레이저 {state} · {gate}{extra}\n"
-                            f"노란 사각형 안에서 움직이면 화면 전체에 대응됩니다")
+                            f"{mapping}{notice}")
+
+    # ---- 9점 캘리브레이션 ----
+    def start_calibration(self):
+        geo = self.overlay.geometry()
+        self.cal = dict(targets=grid_targets(geo.width(), geo.height()), cam=[], done=[], inside=False,
+                        radius=CALIB_RADIUS * min(geo.width(), geo.height()),
+                        collector=HoldCollector(), last_t=None, cursor=None, cooldown_until=0.0,
+                        moved_hint=False)
+        self.tracker.calib_cam_pts = []
+        self._sync_calib_view(hint="")
+
+    def cancel_calibration(self, message="캘리브레이션 취소"):
+        self.cal = None
+        self.overlay.calib_view = None
+        self.overlay.update()
+        self._restore_preview_points()
+        self._notify(message)
+
+    def _restore_preview_points(self):
+        """미리보기의 초록 영역을 지금 쓰는(저장된) 캘리브레이션 기준으로 되돌린다."""
+        info = load_calibration(self.overlay.width(), self.overlay.height())[1]
+        self.tracker.calib_cam_pts = info["cam"] if (info and self.homography is not None) else None
+
+    def _calibration_step(self, tip, tip_time, found):
+        cal = self.cal
+        if tip is None:
+            cal["collector"].reset()
+            cal["cursor"], cal["inside"] = None, False
+            self.euro.reset()
+        elif tip_time != cal["last_t"]:   # 새 카메라 샘플일 때만
+            cal["last_t"] = tip_time
+            # 지금 가리키는 대략적인 위치(보정 전 대응). 이 원을 표적 위로 옮겨 멈추면 된다
+            geo = self.overlay.geometry()
+            raw = map_to_screen(tip, self.roi, geo.width(), geo.height(), self.homography)
+            cal["cursor"] = QPointF(*self.euro(raw.x(), raw.y(), tip_time))
+            tx, ty = cal["targets"][len(cal["cam"])]
+            cal["inside"] = math.hypot(cal["cursor"].x() - tx, cal["cursor"].y() - ty) <= cal["radius"]
+            if tip_time < cal["cooldown_until"] or not cal["inside"]:
+                cal["collector"].reset()   # 레이저가 표적 범위 밖이면 처음부터 다시 센다
+                got = None
+            else:
+                got = cal["collector"].add(tip, tip_time)
+            if got is not None and any(math.hypot(got[0] - c[0], got[1] - c[1]) < CALIB_MIN_SEP
+                                       for c in cal["cam"]):
+                got, cal["moved_hint"] = None, True   # 이전 표적과 같은 자리: 손을 안 옮긴 것
+            if got is not None:
+                cal["moved_hint"] = False
+                cal["cooldown_until"] = tip_time + CALIB_COOLDOWN
+                i = len(cal["cam"])
+                cal["cam"].append(got)
+                cal["done"].append(cal["targets"][i])
+                self.tracker.calib_cam_pts = list(cal["cam"])
+                if len(cal["cam"]) == len(cal["targets"]):
+                    self._finish_calibration()
+                    return
+        if tip is None:
+            hint = "검지 하나만 세워 주세요" if found else "손이 보이지 않습니다 (회색 박스 안에서)"
+        elif cal["moved_hint"]:
+            hint = "이전 표적과 같은 자리예요. 다음 표적 쪽으로 손을 옮겨 주세요"
+        elif not cal["inside"]:
+            hint = "레이저(빨간 원)를 표적의 큰 원 안으로 옮기세요"
+        else:
+            hint = "좋아요, 그대로 멈추세요"
+        self._sync_calib_view(hint)
+
+    def _sync_calib_view(self, hint):
+        cal = self.cal
+        self.overlay.calib_view = dict(targets=cal["targets"], index=len(cal["cam"]), done=cal["done"],
+                                       progress=cal["collector"].progress, hint=hint,
+                                       cursor=cal.get("cursor"), radius=cal["radius"], inside=cal["inside"])
+
+    def _finish_calibration(self):
+        cal, geo = self.cal, self.overlay.geometry()
+        h = find_homography(cal["cam"], cal["targets"])
+        err = float(reprojection_error(h, cal["cam"], cal["targets"]).mean())
+        diag = math.hypot(geo.width(), geo.height())
+        self.cal = None
+        self.overlay.calib_view = None
+        self.overlay.update()
+        record = dict(H=h.tolist(), width=geo.width(), height=geo.height(), mean_err_px=err,
+                      cam=[list(c) for c in cal["cam"]], targets=[list(t) for t in cal["targets"]],
+                      created=time.strftime("%Y-%m-%d %H:%M:%S"))
+        DATA.mkdir(exist_ok=True)
+        if not np.isfinite(err) or err > CALIB_MAX_ERR * diag:
+            (DATA / "calibration_failed.json").write_text(json.dumps(record, ensure_ascii=False, indent=1),
+                                                          encoding="utf-8")
+            self._restore_preview_points()
+            self._notify(f"캘리브레이션 실패: 평균 오차 {err:.0f}px 가 너무 큽니다. 다시 해 주세요(c).")
+            return
+        self.homography, self.calib_err = h, err
+        CALIB_PATH.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.tracker.calib_cam_pts = list(cal["cam"])
+        self._notify(f"캘리브레이션 완료: 평균 오차 {err:.0f}px (저장됨)")
+
+    def clear_calibration(self):
+        self.homography, self.calib_err = None, None
+        self.tracker.calib_cam_pts = None
+        if CALIB_PATH.exists():
+            CALIB_PATH.unlink()
+        self._notify("캘리브레이션 지움: 노란 사각형 방식으로 돌아갑니다")
+
+    def _notify(self, text, seconds=5):
+        self.notice, self.notice_until = text, time.perf_counter() + seconds
+        print(text, flush=True)
 
     def keyPressEvent(self, e):
         k = e.key()
-        if k in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
+        if k == Qt.Key.Key_Escape and self.cal is not None:
+            self.cancel_calibration()
+        elif k in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
             self.close()
+        elif k == Qt.Key.Key_C and self.cal is None:
+            self.start_calibration()
+        elif k == Qt.Key.Key_X and self.cal is None:
+            self.clear_calibration()
         elif k == Qt.Key.Key_Space:
             self.overlay.enabled = not self.overlay.enabled
         elif k == Qt.Key.Key_P:
@@ -379,6 +609,10 @@ def main():
     overlay.show()
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
                             classic=args.detector == "classic")
+    # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
+    avail = screen.availableGeometry()
+    control.resize(520, 360)
+    control.move(avail.right() - 520 - 16, avail.bottom() - 360 - 48)
     control.show()
 
     # Qt 이벤트 루프 중에도 터미널 Ctrl+C 로 끌 수 있게
