@@ -1,54 +1,20 @@
-"""1단계 PoC: 웹캠 창에서 검지 끝에 빨간 점 표시 (MediaPipe Hand Landmarker 베이스라인).
+"""MediaPipe 베이스라인 데모: 웹캠 창에서 검지 끝에 빨간 점 표시 (비교용, 핵심 구현 아님).
 
-본 프로젝트의 고전 영상처리 손끝 검출과 비교하기 위한 기준선이다.
 MediaPipe 1.x 에서는 mp.solutions 가 제거되어 Tasks API(HandLandmarker)를 쓴다.
 
 키(영상 창을 클릭해 선택한 상태에서): q/ESC 또는 창 X 버튼 종료, l 랜드마크 골격 표시 토글, m 좌우 반전 토글
+실행: python -m apps.mediapipe_demo
 """
 import time
-from pathlib import Path
 
 import cv2
 import mediapipe as mp
-from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python import vision
 
-MODEL_PATH = Path(__file__).parent / "models" / "hand_landmarker.task"
-MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
-             "hand_landmarker/float16/latest/hand_landmarker.task")
-INDEX_FINGER_TIP = 8  # 21개 랜드마크 중 검지 끝
-WINDOW = "step1 - index fingertip (q: quit)"
+from apps.common import open_camera
+from baseline.mediapipe_detector import INDEX_FINGER_TIP, create_landmarker
 
-
-def open_camera(index=0, width=1280, height=720):
-    # 이 노트북에서는 MSMF 가 DirectShow 보다 빨랐다(0.5s vs 1.1s). 실패하면 DirectShow 로.
-    for name, backend in (("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW)):
-        print(f"웹캠 여는 중... ({name})", flush=True)
-        cap = cv2.VideoCapture(index, backend)
-        if cap.isOpened():
-            break
-        cap.release()
-    else:
-        raise RuntimeError(f"웹캠 {index}번을 열 수 없습니다. 다른 앱이 카메라를 쓰고 있는지 확인하세요.")
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    print(f"웹캠 열림: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
-          f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}", flush=True)
-    return cap
-
-
-def create_landmarker():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(f"모델 파일이 없습니다: {MODEL_PATH}\n받는 곳: {MODEL_URL}")
-    options = vision.HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
-        running_mode=vision.RunningMode.VIDEO,  # 프레임 간 추적 사용, 동기 호출
-        num_hands=1,
-        min_hand_detection_confidence=0.5,
-        min_hand_presence_confidence=0.5,
-        min_tracking_confidence=0.5,
-    )
-    return vision.HandLandmarker.create_from_options(options)
+WINDOW = "mediapipe baseline - index fingertip (q: quit)"
 
 
 def draw_skeleton(frame, landmarks):

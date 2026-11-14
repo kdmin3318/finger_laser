@@ -1,13 +1,17 @@
-"""4단계(선택): 투명 오버레이로 슬라이드(PPT) 위에 레이저 포인터 점 띄우기.
+"""투명 오버레이로 슬라이드(PPT) 위에 레이저 포인터 점 띄우기.
 
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
-- 손끝 좌표는 step1 과 같은 MediaPipe 베이스라인에서 얻는다(비교용, 본 구현은 고전 방식으로 교체 예정).
+- 손끝 검출기: classic(직접 구현한 고전 영상처리, 기본) 또는 mediapipe(비교용 베이스라인).
+- 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
 - 카메라 좌표 -> 화면 좌표는 지금은 카메라 안의 사각형(ROI)을 화면 전체로 늘리는 선형 대응이다.
-  2단계 9점 캘리브레이션이 들어오면 map_to_screen() 만 바꾸면 된다.
+  9점 캘리브레이션이 들어오면 map_to_screen() 만 바꾸면 된다.
 
-조작(컨트롤 창이 선택된 상태에서): q/ESC 종료, Space 레이저 켜기/끄기, p 미리보기 영상 켜기/끄기
-실행 예: python step4_overlay.py            (주 모니터)
-        python step4_overlay.py --screen 1  (두 번째 모니터, 예: 프로젝터 확장 화면)
+조작(컨트롤 창이 선택된 상태에서):
+  q/ESC 종료, Space 레이저 켜기/끄기, p 미리보기, g 검지 조건 켜기/끄기
+  (classic) b 배경 저장(손 빼고), s 피부색 샘플(하늘색 상자에 손바닥)
+실행 예: python -m apps.overlay                       (classic, 주 모니터)
+        python -m apps.overlay --detector mediapipe
+        python -m apps.overlay --screen 1             (두 번째 모니터, 예: 프로젝터 확장 화면)
 """
 import argparse
 import math
@@ -19,17 +23,24 @@ import time
 from collections import deque
 
 import cv2
-import mediapipe as mp
+import numpy as np
 from PySide6.QtCore import QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from step1_fingertip import INDEX_FINGER_TIP, create_landmarker, open_camera
+from apps.common import (DEFAULT_REGION, POINT_ROI, SAMPLE_BOX, SKIN_PATH, draw_detection, norm_rect_px,
+                         open_camera, proc_to_frame)
+from pointer.detector import ClassicDetector
+from pointer.filters import OneEuro2D
+from pointer.segment import SkinModel
 
 LOST_TIMEOUT = 0.15  # 손을 이 시간(s) 이상 못 찾으면 점을 서서히 끈다
 SMOOTH_TIME = 0.06   # 스프링 평활 시간(s). 작을수록 빠르게 따라오고, 클수록 부드럽다
 GLOW_RADIUS = 34     # 레이저 빛 번짐 반경(px)
 PREVIEW_WIDTH = 960  # 미리보기 원본 폭. 창 크기에 맞춰 Qt 에서 축소/확대한다
+# 1€ 필터(화면 px 단위). min_cutoff 를 낮추면 정지 시 떨림이 줄고, beta 를 높이면 빠른 움직임 지연이 준다
+EURO_MIN_CUTOFF = 1.0
+EURO_BETA = 0.007
 
 
 def smooth_damp(cur, target, vel, smooth_time, dt):
@@ -46,9 +57,15 @@ def smooth_damp(cur, target, vel, smooth_time, dt):
 class Tracker(threading.Thread):
     """카메라 + 손 추적을 별도 스레드에서 돌리고 최신 결과만 보관한다."""
 
-    def __init__(self, roi):
+    def __init__(self, roi, make_detector):
         super().__init__(daemon=True)
         self.roi = roi
+        self.make_detector = make_detector
+        self.detector = None
+        self.commands = []       # UI 스레드 -> 추적 스레드 요청("bg", "skin")
+        self.bg_capturing = False
+        self.active = False
+        self.fingers = 0
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.tip = None          # (x, y) 정규화 좌표, 좌우 반전된 화면 기준
@@ -61,61 +78,73 @@ class Tracker(threading.Thread):
     def run(self):
         try:
             cap = open_camera()
-            landmarker = create_landmarker()
+            self.detector = self.make_detector()
         except Exception as e:  # 컨트롤 창에 에러를 띄우기 위해 보관
             self.error = str(e)
             return
-        t0 = time.perf_counter()
-        last_ts, prev = -1, time.perf_counter()
+        prev = time.perf_counter()
+        classic = isinstance(self.detector, ClassicDetector)
         try:
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if not ok:
                     self.error = "프레임을 읽지 못했습니다."
                     break
-                frame = cv2.flip(frame, 1)
-                ts = max(int((time.perf_counter() - t0) * 1000), last_ts + 1)
-                last_ts = ts
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                result = landmarker.detect_for_video(
-                    mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
-
-                tip = None
-                if result.hand_landmarks:
-                    lm = result.hand_landmarks[0][INDEX_FINGER_TIP]
-                    tip = (lm.x, lm.y)
+                frame = np.ascontiguousarray(frame[:, ::-1])  # 거울 모드
+                if classic:
+                    self._handle_commands(frame)
+                out = self.detector.detect(frame)
 
                 now = time.perf_counter()
                 fps = 0.9 * self.fps + 0.1 / max(now - prev, 1e-6)
                 prev = now
 
-                preview = None
-                if self.want_preview:
-                    preview = self._draw_preview(rgb, tip)
-
+                preview = self._draw_preview(frame, out, classic) if self.want_preview else None
                 with self.lock:
-                    if tip is not None:
-                        self.tip, self.tip_time = tip, now
+                    if out.tip is not None:
+                        self.tip, self.tip_time = out.tip, now
+                    self.active, self.fingers = out.active, out.fingers
                     self.fps = fps
                     self.preview = preview
         finally:
-            landmarker.close()
+            if hasattr(self.detector, "close"):
+                self.detector.close()
             cap.release()
 
-    def _draw_preview(self, rgb, tip):
-        h, w = rgb.shape[:2]
-        x0, y0, x1, y1 = self.roi
-        img = cv2.resize(rgb, (PREVIEW_WIDTH, int(PREVIEW_WIDTH * h / w)))
+    def _handle_commands(self, frame):
+        det = self.detector
+        while self.commands:
+            cmd = self.commands.pop(0)
+            if cmd == "bg":
+                det.bg.reset()
+                self.bg_capturing = True
+            elif cmd == "skin":
+                det.sample_skin(frame, SAMPLE_BOX)
+                det.skin.save(SKIN_PATH)
+        if self.bg_capturing and det.add_background(frame):
+            self.bg_capturing = False
+
+    def _draw_preview(self, frame, out, classic):
+        h, w = frame.shape[:2]
+        k = PREVIEW_WIDTH / w
+        img = cv2.resize(frame, (PREVIEW_WIDTH, int(h * k)))
         ph, pw = img.shape[:2]
-        cv2.rectangle(img, (int(x0 * pw), int(y0 * ph)), (int(x1 * pw), int(y1 * ph)),
-                      (255, 220, 0), 3)
-        if tip is not None:
-            cv2.circle(img, (int(tip[0] * pw), int(tip[1] * ph)), 10, (255, 0, 0), -1)
-        return img
+        p0, p1 = norm_rect_px(self.roi, pw, ph)
+        cv2.rectangle(img, p0, p1, (0, 220, 255), 3)                 # 노란 ROI(화면 대응 영역)
+        if classic:
+            r0, r1 = norm_rect_px(self.detector.region, pw, ph)
+            cv2.rectangle(img, r0, r1, (200, 200, 200), 1)          # 손 탐색 영역
+            s0, s1 = norm_rect_px(SAMPLE_BOX, pw, ph)
+            cv2.rectangle(img, s0, s1, (255, 255, 0), 2)            # 하늘색 피부 샘플 상자
+            draw_detection(img, out, proc_to_frame(self.detector, frame.shape), scale_to_img=k)
+        elif out.tip is not None:
+            color = (0, 0, 255) if out.active else (120, 120, 255)
+            cv2.circle(img, (int(out.tip[0] * pw), int(out.tip[1] * ph)), 10, color, -1)
+        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
     def latest(self):
         with self.lock:
-            return self.tip, self.tip_time, self.preview, self.fps
+            return self.tip, self.tip_time, self.active, self.preview, self.fps
 
 
 def map_to_screen(tip, roi, width, height):
@@ -160,7 +189,7 @@ class LaserOverlay(QWidget):
             else:
                 # 카메라 좌표는 30fps 계단식으로 들어오므로, 속도가 끊기지 않는
                 # 임계 감쇠 스프링으로 따라가 60Hz 화면에서 미끄럽게 보이게 한다.
-                # (떨림 제거용 1€ 필터는 3단계에서 카메라 좌표 쪽에 추가 예정)
+                # (떨림 제거는 그 앞단의 1€ 필터가 맡는다)
                 self.pos, self.vel = smooth_damp(self.pos, target, self.vel, SMOOTH_TIME, dt)
         goal = 1.0 if (visible and self.enabled) else 0.0
         self.alpha += (goal - self.alpha) * (1 - math.exp(-dt / 0.06))
@@ -225,10 +254,14 @@ class LaserOverlay(QWidget):
 class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
-    def __init__(self, tracker, overlay, roi):
+    def __init__(self, tracker, overlay, roi, gate=True, classic=True):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
-        self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기)")
+        self.gate, self.classic = gate, classic
+        self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
+        self.last_sample_t, self.target = None, None
+        self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건"
+                            + (", b 배경, s 피부색)" if classic else ")"))
         self.video = QLabel("카메라 준비 중...")
         # 창 크기를 바꾸면 미리보기도 비율을 유지하며 따라 커진다(최대화 가능)
         self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -251,11 +284,20 @@ class ControlWindow(QWidget):
         if self.tracker.error:
             self.status.setText(f"에러: {self.tracker.error}")
             return
-        tip, tip_time, preview, fps = self.tracker.latest()
-        visible = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
-        geo = self.overlay.geometry()
-        target = map_to_screen(tip, self.roi, geo.width(), geo.height()) if visible else None
-        self.overlay.step(target, visible)
+        tip, tip_time, active, preview, fps = self.tracker.latest()
+        found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
+        visible = found and (active or not self.gate)
+        if visible:
+            if tip_time != self.last_sample_t:  # 새 카메라 샘플이 왔을 때만 필터 갱신
+                self.last_sample_t = tip_time
+                geo = self.overlay.geometry()
+                raw = map_to_screen(tip, self.roi, geo.width(), geo.height())
+                x, y = self.euro(raw.x(), raw.y(), tip_time)
+                self.target = QPointF(x, y)
+        else:
+            self.euro.reset()
+            self.target = None
+        self.overlay.step(self.target, visible)
 
         if preview is not None and self.tracker.want_preview:
             h, w = preview.shape[:2]
@@ -265,8 +307,15 @@ class ControlWindow(QWidget):
                 Qt.TransformationMode.SmoothTransformation)
             self.video.setPixmap(pix)
         state = "켜짐" if self.overlay.enabled else "꺼짐"
-        hand = "손 인식됨" if visible else "손 없음"
-        self.status.setText(f"카메라 {fps:.1f} fps · {hand} · 레이저 {state} · "
+        hand = ("검지 인식" if visible else "손 인식(검지만 세우면 켜짐)") if found else "손 없음"
+        extra = ""
+        if self.classic:
+            det = self.tracker.detector
+            bg = ("배경 저장 중..." if self.tracker.bg_capturing
+                  else "배경 있음" if det is not None and det.bg.ready else "배경 없음(b)")
+            extra = f" · {bg} · 손가락 {self.tracker.fingers}"
+        gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
+        self.status.setText(f"카메라 {fps:.1f} fps · {hand} · 레이저 {state} · {gate}{extra}\n"
                             f"노란 사각형 안에서 움직이면 화면 전체에 대응됩니다")
 
     def keyPressEvent(self, e):
@@ -279,6 +328,12 @@ class ControlWindow(QWidget):
             self.tracker.want_preview = not self.tracker.want_preview
             if not self.tracker.want_preview:
                 self.video.setText("미리보기 꺼짐 (p 로 다시 켜기)")
+        elif k == Qt.Key.Key_G:
+            self.gate = not self.gate
+        elif self.classic and k == Qt.Key.Key_B:
+            self.tracker.commands.append("bg")
+        elif self.classic and k == Qt.Key.Key_S:
+            self.tracker.commands.append("skin")
 
     def closeEvent(self, e):
         self.tracker.stop_event.set()
@@ -290,10 +345,26 @@ class ControlWindow(QWidget):
 def main():
     ap = argparse.ArgumentParser(description="손끝 레이저 포인터 오버레이")
     ap.add_argument("--screen", type=int, default=None, help="오버레이를 띄울 모니터 번호 (기본: 주 모니터)")
-    ap.add_argument("--roi", type=float, nargs=4, default=(0.25, 0.2, 0.75, 0.7),
+    ap.add_argument("--roi", type=float, nargs=4, default=POINT_ROI,
                     metavar=("X0", "Y0", "X1", "Y1"),
-                    help="화면 전체에 대응시킬 카메라 영역(0~1 정규화, 기본 0.25 0.2 0.75 0.7)")
+                    help="화면 전체에 대응시킬 카메라 영역(0~1 정규화, 미리보기의 노란 사각형)")
+    ap.add_argument("--detector", choices=("classic", "mediapipe"), default="classic",
+                    help="classic: 직접 구현(기본), mediapipe: 비교용 베이스라인")
+    ap.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION, metavar=("X0", "Y0", "X1", "Y1"),
+                    help="classic 검출기가 손을 찾는 카메라 영역(얼굴을 빼면 오검출이 준다)")
+    ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     args = ap.parse_args()
+
+    if args.detector == "classic":
+        def make_detector():
+            det = ClassicDetector(region=tuple(args.region))
+            if SKIN_PATH.exists():
+                det.skin = SkinModel.load(SKIN_PATH)
+            return det
+    else:
+        def make_detector():
+            from baseline.mediapipe_detector import MediaPipeDetector
+            return MediaPipeDetector()
 
     app = QApplication(sys.argv)
     screens = QGuiApplication.screens()
@@ -302,11 +373,12 @@ def main():
         print(f"모니터 {i}: {s.name()} {g.width()}x{g.height()} @({g.x()},{g.y()})", flush=True)
     screen = screens[args.screen] if args.screen is not None else QGuiApplication.primaryScreen()
 
-    tracker = Tracker(tuple(args.roi))
+    tracker = Tracker(tuple(args.roi), make_detector)
     tracker.start()
     overlay = LaserOverlay(screen)
     overlay.show()
-    control = ControlWindow(tracker, overlay, tuple(args.roi))
+    control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
+                            classic=args.detector == "classic")
     control.show()
 
     # Qt 이벤트 루프 중에도 터미널 Ctrl+C 로 끌 수 있게
