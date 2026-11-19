@@ -18,6 +18,21 @@ source .venv/Scripts/activate          # Git Bash
 pip install -r requirements.txt
 ```
 
+## 설치 및 꼬집기 실험 (macOS)
+
+Python 3.11이 설치된 Mac에서 저장소 폴더를 열고 실행한다. 아래 설치에는 꼬집기 실험에 필요한 패키지만 포함된다. MediaPipe 비교나 전체 테스트도 필요하면 `requirements-classic.txt` 대신 `requirements.txt`를 쓴다.
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-classic.txt
+python -m apps.overlay --pinch-click mock
+```
+
+처음 실행할 때 카메라 접근을 허용한다. 웹캠이 열리지 않으면 **시스템 설정 → 개인정보 보호 및 보안 → 카메라**에서 터미널이나 사용 중인 IDE를 허용한 뒤 앱을 다시 실행한다. 아래 [꼬집기 절차](#꼬집기-좌클릭-classic-전용-프로토타입)를 따라 컨트롤 창의 `모의 클릭` 횟수를 확인한다. 모의 모드는 실제 마우스 입력을 보내지 않으며 손쉬운 사용 권한도 필요 없다.
+
+## MediaPipe 비교용 모델 (선택)
+
 MediaPipe 비교용 손 추적 모델(약 7.8MB)은 따로 받아 `models/` 에 둔다. classic 레이저와 꼬집기에는 필요 없다.
 
 ```bash
@@ -67,7 +82,7 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 
 ### 꼬집기 좌클릭 (classic 전용 프로토타입)
 
-기본 실행은 기존 레이저만 켠다. 먼저 **모의 모드**로 검증한다. 마우스는 움직이지 않고 컨트롤 창과 터미널에 클릭 횟수, 대상 모니터와 좌표만 표시한다. 아래는 Windows PowerShell 기준이며 Git Bash에서는 앞에 `winpty`를 붙인다.
+기본 실행은 기존 레이저만 켠다. 먼저 **모의 모드**로 검증한다. 마우스는 움직이지 않고 컨트롤 창과 터미널에 클릭 횟수, 대상 모니터와 좌표만 표시한다. 아래 명령은 macOS 터미널과 Windows PowerShell에서 동일하며, Windows Git Bash에서는 앞에 `winpty`를 붙인다.
 
 ```powershell
 python -m apps.overlay --pinch-click mock             # 주 모니터, 실제 입력 없음

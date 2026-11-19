@@ -139,6 +139,7 @@ class Tracker(threading.Thread):
                 self.bg_capturing = True
             elif cmd == "skin":
                 det.sample_skin(frame, SAMPLE_BOX)
+                SKIN_PATH.parent.mkdir(exist_ok=True)
                 det.skin.save(SKIN_PATH)
         if self.bg_capturing and det.add_background(frame):
             self.bg_capturing = False

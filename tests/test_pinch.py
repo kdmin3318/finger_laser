@@ -99,6 +99,19 @@ def test_extended_desktop_dpi_and_last_pixel():
         absolute_position((0, 0), (1280, 720), (-2000, -180, 1920, 1080), desktop)
 
 
+def test_overlay_saves_first_skin_sample(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6.QtWidgets")
+    from apps import overlay
+
+    path = tmp_path / "data" / "skin_hist.npy"
+    monkeypatch.setattr(overlay, "SKIN_PATH", path)
+    tracker = overlay.Tracker(overlay.POINT_ROI, None)
+    tracker.detector = ClassicDetector()
+    tracker.commands.append("skin")
+    tracker._handle_commands(silhouette(*AIM))
+    np.testing.assert_array_equal(np.load(path), tracker.detector.skin.hist)
+
+
 @pytest.mark.parametrize("interrupt", [None, "laser-off", "calibrating"])
 def test_mock_overlay_uses_rendered_dot_and_interlocks(observations, monkeypatch, interrupt):
     pytest.importorskip("PySide6.QtWidgets")

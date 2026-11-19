@@ -1,4 +1,5 @@
 """앱 공용: 카메라 열기, 검출 결과 그리기 (입출력/시각화 전용이라 OpenCV 사용)."""
+import sys
 from pathlib import Path
 
 import cv2
@@ -15,15 +16,22 @@ POINT_ROI = (0.66, 0.12, 0.94, 0.47)      # 화면 전체에 대응시키는 영
 
 
 def open_camera(index=0, width=1280, height=720):
-    # 이 노트북에서는 MSMF 가 DirectShow 보다 빨랐다(0.5s vs 1.1s). 실패하면 DirectShow 로.
-    for name, backend in (("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW)):
+    if sys.platform == "darwin":
+        backends = (("AVFoundation", cv2.CAP_AVFOUNDATION),)
+    else:
+        # Windows 노트북에서는 MSMF가 DirectShow보다 빨랐다. 실패하면 DirectShow로.
+        backends = (("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW))
+    for name, backend in backends:
         print(f"웹캠 여는 중... ({name})", flush=True)
         cap = cv2.VideoCapture(index, backend)
         if cap.isOpened():
             break
         cap.release()
     else:
-        raise RuntimeError(f"웹캠 {index}번을 열 수 없습니다. 다른 앱이 카메라를 쓰고 있는지 확인하세요.")
+        message = f"웹캠 {index}번을 열 수 없습니다. 다른 앱이 카메라를 쓰고 있는지 확인하세요."
+        if sys.platform == "darwin":
+            message += " 시스템 설정 → 개인정보 보호 및 보안 → 카메라에서 실행한 앱의 접근을 허용한 뒤 다시 실행하세요."
+        raise RuntimeError(message)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
     print(f"웹캠 열림: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
