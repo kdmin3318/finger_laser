@@ -26,7 +26,7 @@ from collections import deque
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -35,6 +35,7 @@ from apps.common import (DATA, DEFAULT_REGION, POINT_ROI, SAMPLE_BOX, SKIN_PATH,
 from pointer.calib import HoldCollector, apply_homography, find_homography, grid_targets, reprojection_error
 from pointer.detector import ClassicDetector
 from pointer.filters import OneEuro2D
+from pointer.pinch import PinchFrame, PinchGesture
 from pointer.segment import SkinModel
 
 LOST_TIMEOUT = 0.15  # 손을 이 시간(s) 이상 못 찾으면 점을 서서히 끈다
@@ -81,6 +82,7 @@ class Tracker(threading.Thread):
         self.stop_event = threading.Event()
         self.tip = None          # (x, y) 정규화 좌표, 좌우 반전된 화면 기준
         self.tip_time = 0.0
+        self.pinch_frame = None
         self.preview = None      # 미리보기용 RGB 프레임
         self.fps = 0.0
         self.want_preview = True
@@ -95,12 +97,15 @@ class Tracker(threading.Thread):
             return
         prev = time.perf_counter()
         classic = isinstance(self.detector, ClassicDetector)
+        seq = 0
         try:
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if not ok:
                     self.error = "프레임을 읽지 못했습니다."
                     break
+                captured = time.perf_counter()
+                seq += 1
                 frame = np.ascontiguousarray(frame[:, ::-1])  # 거울 모드
                 if classic:
                     self._handle_commands(frame)
@@ -112,6 +117,9 @@ class Tracker(threading.Thread):
 
                 preview = self._draw_preview(frame, out, classic) if self.want_preview else None
                 with self.lock:
+                    if classic and self.detector.pinch:
+                        self.pinch_frame = PinchFrame(seq, captured, out.palm,
+                                                      out.tip_px if out.active else None, out.pair)
                     if out.tip is not None:
                         self.tip, self.tip_time = out.tip, now
                     self.active, self.fingers = out.active, out.fingers
@@ -162,7 +170,7 @@ class Tracker(threading.Thread):
 
     def latest(self):
         with self.lock:
-            return self.tip, self.tip_time, self.active, self.preview, self.fps
+            return self.tip, self.tip_time, self.active, self.preview, self.fps, self.pinch_frame
 
 
 def map_to_screen(tip, roi, width, height, homography=None):
@@ -359,10 +367,13 @@ class LaserOverlay(QWidget):
 class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
-    def __init__(self, tracker, overlay, roi, gate=True, classic=True):
+    def __init__(self, tracker, overlay, roi, gate=True, classic=True, pinch_mode="off"):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.gate, self.classic = gate, classic
+        self.pinch_mode = pinch_mode
+        self.gesture = PinchGesture() if pinch_mode != "off" else None
+        self.click_count = 0
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
         geo = overlay.geometry()
@@ -394,15 +405,17 @@ class ControlWindow(QWidget):
 
     def tick(self):
         if self.tracker.error:
+            self._cancel_pinch()
             self.status.setText(f"에러: {self.tracker.error}")
             return
-        tip, tip_time, active, preview, fps = self.tracker.latest()
+        tip, tip_time, active, preview, fps, pinch_frame = self.tracker.latest()
         found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
         visible = found and (active or not self.gate)
+        locked = self._pinch_step(pinch_frame) if self.gesture else False
         if self.cal is not None:
             self._calibration_step(tip if visible else None, tip_time, found)
             visible = False
-        if visible:
+        if visible and not locked:
             if tip_time != self.last_sample_t:  # 새 카메라 샘플이 왔을 때만 필터 갱신
                 self.last_sample_t = tip_time
                 geo = self.overlay.geometry()
@@ -412,7 +425,7 @@ class ControlWindow(QWidget):
         else:
             self.euro.reset()
             self.target = None
-        self.overlay.step(self.target, visible)
+        self.overlay.step(self.target, visible or locked)
 
         if preview is not None and self.tracker.want_preview:
             h, w = preview.shape[:2]
@@ -423,6 +436,8 @@ class ControlWindow(QWidget):
             self.video.setPixmap(pix)
         state = "켜짐" if self.overlay.enabled else "꺼짐"
         hand = ("검지 인식" if visible else "손 인식(검지만 세우면 켜짐)") if found else "손 없음"
+        if locked:
+            hand = "꼬집기 조준점 고정"
         extra = ""
         if self.classic:
             det = self.tracker.detector
@@ -430,6 +445,9 @@ class ControlWindow(QWidget):
                   else "배경 있음" if det is not None and det.bg.ready else "배경 없음(b)")
             extra = f" · {bg} · 손가락 {self.tracker.fingers}"
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
+        if self.gesture:
+            mode = "모의" if self.pinch_mode == "mock" else "Windows 실제"
+            extra += f" · {mode} 클릭 {self.click_count}회 ({self.gesture.phase})"
         if self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
         else:
@@ -437,6 +455,35 @@ class ControlWindow(QWidget):
         notice = f"\n{self.notice}" if time.perf_counter() < self.notice_until else ""
         self.status.setText(f"카메라 {fps:.1f} fps · {hand} · 레이저 {state} · {gate}{extra}\n"
                             f"{mapping}{notice}")
+
+    def _pinch_step(self, frame):
+        overlay = self.overlay
+        dot = (overlay.pos.x(), overlay.pos.y()) if overlay.pos is not None and overlay.alpha > 0.6 else None
+        allowed = overlay.enabled and self.cal is None and not self.tracker.bg_capturing
+        click = self.gesture.update(frame, time.perf_counter(), dot, allowed)
+        if click is not None:
+            # mapToGlobal 은 Qt 논리 좌표. Windows 입력은 창의 실제 클라이언트 픽셀로 별도 변환한다.
+            point = QPoint(min(max(round(click[0]), 0), overlay.width() - 1),
+                           min(max(round(click[1]), 0), overlay.height() - 1))
+            where = overlay.mapToGlobal(point)
+            if self.pinch_mode == "windows":
+                from apps.win_click import left_click
+                try:
+                    left_click(int(overlay.winId()), click, (overlay.width(), overlay.height()))
+                except (OSError, ValueError) as err:
+                    self.pinch_mode, self.gesture = "off", None
+                    self._notify(f"실제 클릭 중지: {err}", seconds=30)
+                    return False
+            self.click_count += 1
+            mode = "모의" if self.pinch_mode == "mock" else "Windows 실제"
+            self._notify(f"[{mode} 좌클릭 #{self.click_count}] {overlay.screen().name()} "
+                         f"화면 ({point.x()}, {point.y()}) · 전역 Qt ({where.x()}, {where.y()})")
+            return True
+        return self.gesture.anchor is not None
+
+    def _cancel_pinch(self):
+        if self.gesture:
+            self.gesture.cancel()
 
     # ---- 9점 캘리브레이션 ----
     def start_calibration(self):
@@ -544,6 +591,9 @@ class ControlWindow(QWidget):
 
     def keyPressEvent(self, e):
         k = e.key()
+        if k in (Qt.Key.Key_Escape, Qt.Key.Key_C, Qt.Key.Key_X, Qt.Key.Key_Space,
+                 Qt.Key.Key_G, Qt.Key.Key_B, Qt.Key.Key_S):
+            self._cancel_pinch()
         if k == Qt.Key.Key_Escape and self.cal is not None:
             self.cancel_calibration()
         elif k in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
@@ -583,11 +633,17 @@ def main():
     ap.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION, metavar=("X0", "Y0", "X1", "Y1"),
                     help="classic 검출기가 손을 찾는 카메라 영역(얼굴을 빼면 오검출이 준다)")
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
+    ap.add_argument("--pinch-click", choices=("off", "mock", "windows"), default="off",
+                    help="classic 꼬집기 좌클릭: off(기본), mock(표시/기록만), windows(실측 뒤 실제 입력)")
     args = ap.parse_args()
+    if args.pinch_click != "off" and args.detector != "classic":
+        ap.error("꼬집기 클릭은 classic 전용입니다 (MediaPipe는 비교용)")
+    if args.pinch_click == "windows" and sys.platform != "win32":
+        ap.error("실제 클릭은 Windows 전용입니다. 모의 검증에는 --pinch-click mock 을 쓰세요.")
 
     if args.detector == "classic":
         def make_detector():
-            det = ClassicDetector(region=tuple(args.region))
+            det = ClassicDetector(region=tuple(args.region), pinch=args.pinch_click != "off")
             if SKIN_PATH.exists():
                 det.skin = SkinModel.load(SKIN_PATH)
             return det
@@ -608,7 +664,7 @@ def main():
     overlay = LaserOverlay(screen)
     overlay.show()
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
-                            classic=args.detector == "classic")
+                            classic=args.detector == "classic", pinch_mode=args.pinch_click)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)

@@ -64,3 +64,8 @@ def draw_detection(img, det, to_frame, scale_to_img=1.0):
     if det.tip_px is not None:
         color = (0, 0, 255) if det.active else (120, 120, 255)
         cv2.circle(img, f(*det.tip_px), 7, color, -1, cv2.LINE_AA)
+    if det.pair is not None:
+        index, thumb = (f(*p) for p in det.pair)
+        cv2.line(img, index, thumb, (255, 255, 0), 2)
+        for pt in (index, thumb):
+            cv2.circle(img, pt, 5, (255, 255, 0), 2)
