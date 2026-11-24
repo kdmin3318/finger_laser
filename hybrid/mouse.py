@@ -29,6 +29,7 @@ class MouseController:
         self.release_mode = None
         self.sample_stable = False
         self.tracking_state = "idle"
+        self.rejection_reason = None
 
     @property
     def position(self):
@@ -64,6 +65,11 @@ class MouseController:
                 self.motion.stop(now)
             self.last_sample, self.last_valid_time = sample.timestamp, now
             self.sample_stable = False
+            point = self.map_point(sample.tip)
+            if point is None or not all(math.isfinite(v) for v in point):
+                self._reject_mapping(now)
+                return
+            self.rejection_reason = None
             if len(sample.states) != 4:
                 self._missing(sample, now, False)
                 return
@@ -102,10 +108,6 @@ class MouseController:
                     can_move = False
                 if can_move:
                     self.await_neutral = False
-                    point = self.map_point(sample.tip)
-                    if not all(math.isfinite(v) for v in point):
-                        self._missing(sample, now, False)
-                        return
                     self.motion.aim(point, sample.timestamp, now)
                     self.tracking_state = "tracking"
                 else:
@@ -145,7 +147,10 @@ class MouseController:
         if recent and valid_tip and sample.status in ("coasting", "fallback") and not self.await_neutral:
             if sample.timestamp != self.last_sample:
                 point = self.map_point(sample.tip)
-                if all(math.isfinite(v) for v in point):
+                if point is None or not all(math.isfinite(v) for v in point):
+                    self._reject_mapping(now)
+                    return
+                else:
                     self.motion.aim(point, sample.timestamp, now)
         else:
             self.motion.stop(now)
@@ -153,6 +158,15 @@ class MouseController:
         if not recent:
             self.await_neutral = True
             self.release_mode = None
+
+    def _reject_mapping(self, now):
+        self.gesture.reset()
+        self.motion.stop(now)
+        self.sample_stable = False
+        self.stable_position = None
+        self.await_neutral, self.release_mode = False, None
+        self.rejection_reason = "mapping_rejected"
+        self.tracking_state = "mapping_rejected"
 
     def _render(self, now):
         position = self.motion.render(now)

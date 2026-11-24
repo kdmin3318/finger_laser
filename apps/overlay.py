@@ -236,9 +236,16 @@ def load_calibration(width, height):
         d = json.loads(CALIB_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None, None
+    if not isinstance(d, dict):
+        return None, None
     if (d.get("width"), d.get("height")) != (width, height):
         print(f"저장된 캘리브레이션은 {d.get('width')}x{d.get('height')} 화면용이라 쓰지 않습니다.")
         return None, None
+    from hybrid.coordinates import valid_calibration
+    if not valid_calibration(d, width, height):
+        print("저장된 캘리브레이션의 좌표/행렬/재투영 오차가 유효하지 않습니다. c로 다시 보정하세요.")
+        return None, None
+    d["mean_err_px"] = float(reprojection_error(np.array(d["H"], float), d["cam"], d["targets"]).mean())
     return np.array(d["H"], float), d
 
 
@@ -518,10 +525,12 @@ class ControlWindow(QWidget):
                             f"{mapping}{notice}")
 
     def _mouse_point(self, tip):
+        from hybrid.coordinates import map_mouse_point
         geo = self.overlay.geometry()
-        point = map_to_screen(tip, self.roi, geo.width(), geo.height(), self.homography)
-        return (geo.x() + min(max(point.x(), 0), geo.width() - 1),
-                geo.y() + min(max(point.y(), 0), geo.height() - 1))
+        result = map_mouse_point(tip, self.roi,
+                                 (geo.x(), geo.y(), geo.width(), geo.height()), self.homography)
+        self.last_mapping = result
+        return result.screen if result.valid else None
 
     # ---- 9점 캘리브레이션 ----
     def start_calibration(self):
@@ -677,6 +686,9 @@ def main():
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     ap.add_argument("--debug-tracking", action="store_true", help="FPS/처리 시간/검출기/클릭 상태 표시 및 1초 간격 출력")
     args = ap.parse_args()
+    from hybrid.coordinates import valid_roi
+    if not valid_roi(args.roi) or not valid_roi(args.region):
+        ap.error("--roi와 --region은 0~1 범위에서 X0 < X1, Y0 < Y1이어야 합니다.")
     if args.mouse and args.detector != "hybrid":
         ap.error("--mouse는 --detector hybrid와 함께 사용하세요.")
     if args.mouse and sys.platform != "win32":
@@ -711,7 +723,7 @@ def main():
     mouse_backend = None
     if args.mouse:
         from hybrid.windows_mouse import WindowsMouseBackend
-        mouse_backend = WindowsMouseBackend()
+        mouse_backend = WindowsMouseBackend(screen=screen)
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
                             classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게

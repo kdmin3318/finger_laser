@@ -41,18 +41,23 @@ def click_inputs(button):
 
 
 class WindowsMouseBackend:
-    def __init__(self):
+    def __init__(self, screen=None):
         if sys.platform != "win32":
             raise RuntimeError("--mouse는 Windows에서 지원합니다.")
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.send_input = user32.SendInput
         self.send_input.argtypes = (ctypes.c_uint32, ctypes.POINTER(_Input), ctypes.c_int)
         self.send_input.restype = ctypes.c_uint32
+        self.screen = screen
 
     def move_to(self, x, y):
-        from PySide6.QtGui import QCursor
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QCursor, QGuiApplication
         # Qt 전역 논리 좌표를 사용하므로 음수 모니터 위치와 배율 변환을 Qt에 맡긴다.
-        QCursor.setPos(x, y)
+        screen = self.screen or QGuiApplication.screenAt(QPoint(x, y))
+        if screen is None or not screen.geometry().contains(QPoint(x, y)):
+            raise ValueError("커서 좌표가 선택한 Qt 화면 밖입니다.")
+        QCursor.setPos(screen, x, y)
 
     def click(self, button):
         events = click_inputs(button)
