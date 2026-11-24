@@ -56,6 +56,24 @@ class BendHistory:
         current, reference = sample.metrics[finger], baseline.sample.metrics[finger]
         if current is None or reference is None:
             return None
+        # 완만한 굽힘은 한 프레임 임계값을 넘지 않을 수 있다. 최근 연속 하강 구간을 거슬러
+        # 올라가 그 직전 좌표를 선택한다. 좌표/각도 이력의 시간 범위는 동일하게 220ms다.
+        recent = [r for r in self._recent(sample.timestamp, mode)
+                  if r.sample.metrics is not None and r.sample.metrics[finger] is not None]
+        chain = recent + [PoseRecord(sample, None, mode)]
+        start = len(chain) - 1
+        while start > 0 and chain[start - 1].sample.metrics[finger][0] - chain[start].sample.metrics[finger][0] >= 0.2:
+            start -= 1
+        if len(chain) - 1 - start >= 3:
+            before = chain[start]
+            before_vector, current_vector = before.sample.finger_vectors, sample.finger_vectors
+            relative = (math.dist(before_vector[finger], current_vector[finger])
+                        if before_vector is not None and current_vector is not None
+                        else math.dist(before.sample.tip, sample.tip))
+            drop = before.sample.metrics[finger][0] - current[0]
+            if drop >= 1 and relative >= 0.001 and before.screen is not None:
+                return BendOnset(before.sample.timestamp, before.screen, mode,
+                                 before.sample.metrics[finger][0], current[0], "sustained_closing_trend")
         angle_drop, ratio_drop = reference[0] - current[0], reference[1] - current[1]
         old_vectors, new_vectors = baseline.sample.finger_vectors, sample.finger_vectors
         if old_vectors is not None and new_vectors is not None:

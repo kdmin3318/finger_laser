@@ -82,3 +82,18 @@ def test_bending_progress_can_take_longer_than_a_quarter_second():
         c.update(observation(now[0], 105, (0.7, 0.7), "left", bent=True))
     assert c.last_click_position == (500, 400)
     backend.click.assert_called_once_with("left")
+
+
+def test_gradual_subdegree_steps_use_sustained_trend_not_late_folded_position():
+    c, backend, now = setup_controller()
+    for i in range(10):
+        now[0] = i * 0.03
+        c.update(observation(now[0], 180, (0.5, 0.5), "left"))
+    for i in range(1, 251):
+        angle = 180 - i * 0.3
+        now[0] = 0.27 + i * 0.03
+        tip = (0.5 + (180 - angle) * 0.001, 0.5)
+        c.update(observation(now[0], angle, tip, "left", bent=angle <= 115))
+    assert c.click_onset.reason == "sustained_closing_trend"
+    assert c.last_click_position == (500, 400)
+    backend.click.assert_called_once_with("left")

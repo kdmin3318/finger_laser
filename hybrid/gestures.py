@@ -44,7 +44,7 @@ class FlexClickGesture:
             if (self.last_progress is None or self.last_progress[0] - current[0] > 0.5
                     or self.last_progress[1] - current[1] > 0.005):
                 self.last_progress_time = timestamp
-            self.last_progress = current
+                self.last_progress = current
         certain = (index == "bent" and middle == "bent" if self.mode == "left"
                    else index == "extended" and middle == "bent")
         if not certain:
@@ -82,7 +82,10 @@ class FlexClickGesture:
             reference = self.reference[finger] if self.reference is not None else None
             restored = (current is None or reference is None
                         or current[0] >= reference[0] - 2 and current[1] >= reference[1] - 0.02)
-            released = self.phase in ("clicked", "cancelled") or restored
+            progressing = (current is not None and self.last_progress is not None
+                           and (self.last_progress[0] - current[0] > 0.1
+                                or self.last_progress[1] - current[1] > 0.001))
+            released = self.phase in ("clicked", "cancelled") or restored and not progressing
             if neutral == self.mode and released:
                 if self.release_since is None:
                     self.release_since = timestamp
