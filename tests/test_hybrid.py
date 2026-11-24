@@ -94,7 +94,7 @@ def test_short_landmark_dropout_uses_aligned_classic_motion_then_reports_loss(mo
     classic[0] = Detection(tip=(0.83, 0.32), fingers=1)
     short = detector.detect(frame)
     assert short.tip == pytest.approx((first.tip[0] + 0.01, first.tip[1]))
-    assert short.tracking_state == "coasting"
+    assert short.tracking_state == "fallback"
     assert short.finger_states is None
     now[0] += 0.3
     assert detector.detect(frame).tracking_state == "lost"
@@ -135,3 +135,27 @@ def test_fusion_disappearing_does_not_remove_offset_in_one_step(monkeypatch):
     assert 0.8 < second.tip[0] < first.tip[0]
     assert abs(second.tip[0] - first.tip[0]) < 0.005
     assert second.timings["total"] >= second.timings["classic_total"] + second.timings["mediapipe_total"]
+
+
+def test_continuous_verified_classic_fallback_is_not_mistaken_for_hand_loss(monkeypatch):
+    now = [1.0]
+    classic = [Detection(tip=(0.8, 0.3), fingers=1)]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: classic[0])
+    mp = Mock(landmarks=landmarks())
+    mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((72, 128, 3), np.uint8)
+    detector.detect(frame)
+    mp.landmarks = None
+    for i in range(30):
+        now[0] += 0.03
+        classic[0] = Detection(tip=(0.8 + i * 0.003, 0.3), fingers=1)
+        out = detector.detect(frame)
+        assert out.tracking_state == "fallback"
+        assert out.tip == pytest.approx(classic[0].tip)
+        assert out.finger_states is None
+    classic[0] = Detection()
+    now[0] += 0.03
+    assert detector.detect(frame).tracking_state == "coasting"
+    now[0] += 0.3
+    assert detector.detect(frame).tracking_state == "lost"

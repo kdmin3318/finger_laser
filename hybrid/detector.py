@@ -34,6 +34,7 @@ class HybridDetector(ClassicDetector):
         self.clock = clock or time.perf_counter
         self.index_tracker = IndexTracker()
         self.last_landmark_time = None
+        self.last_observed_time = None
         self.last_tip = self.classic_anchor = None
         self.fusion_offset = None
         self.coast_time = 0.18
@@ -54,7 +55,7 @@ class HybridDetector(ClassicDetector):
 
     def _missing(self, out, classic, now):
         out.tracking_state = "lost"
-        if self.last_landmark_time is not None and now - self.last_landmark_time <= self.coast_time:
+        if self.last_observed_time is not None and now - self.last_observed_time <= self.coast_time:
             out.tracking_state = "coasting"
             out.tip = self.last_tip
             # 마지막에 같은 손으로 확인된 고전 검출 좌표의 변위만 짧게 사용한다.
@@ -63,12 +64,16 @@ class HybridDetector(ClassicDetector):
                 out.tip = tuple(p + c - a for p, c, a in
                                 zip(self.last_tip, classic.tip, self.classic_anchor))
                 out.source = "classic"
+                out.tracking_state = "fallback"
+                self.last_tip, self.classic_anchor = out.tip, classic.tip
+                self.last_observed_time = now
             else:
                 out.source = "held"
             out.fingers = 1
         else:
             self.index_tracker.reset()
             self.fusion_offset = None
+            self.classic_anchor = None
         return out
 
     def _combine(self, frame, classic, landmark, now):
@@ -114,6 +119,7 @@ class HybridDetector(ClassicDetector):
             # 단발성 좌표 이상은 추적 손실로 취급하지 않는다. 클릭에는 사용하지 않는다.
             return self._missing(HybridDetection(**vars(classic), source="held"), classic, now)
         self.last_tip, self.last_landmark_time = out.tip, now
+        self.last_observed_time = now
         self.classic_anchor = (classic.tip if classic.tip is not None
                                and math.dist(classic.tip, out.tip) <= 0.06 else None)
         return out

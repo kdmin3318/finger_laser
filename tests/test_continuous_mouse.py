@@ -196,3 +196,16 @@ def test_click_dispatch_reasserts_anchor_even_if_another_input_moved_os_cursor()
     os_position[0] = (1200, 700)
     feed(controller, now, BENT, 0.3, 10)
     assert clicked_at == [("left", (500, 400))]
+
+
+def test_verified_classic_fallback_can_move_longer_without_rearming_clicks():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    for i in range(40):
+        now[0] = 0.3 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.5 + i * 0.005, 0.5), None,
+                                         "classic", "fallback"))
+    assert controller.output_position[0] > 600
+    assert controller.tracking_state == "fallback"
+    feed(controller, now, BENT, 1.5, 10)
+    backend.click.assert_not_called()

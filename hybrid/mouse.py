@@ -138,9 +138,11 @@ class MouseController:
         self.gesture.reset()  # 짧은 검출 실패도 대기 중 클릭은 취소한다.
         if was_frozen:
             self.await_neutral = True
+        if valid_tip and sample.status == "fallback" and sample.source == "classic":
+            self.last_valid_time = now
         recent = self.last_valid_time is not None and now - self.last_valid_time <= 0.25
-        self.tracking_state = "coasting" if recent else "lost"
-        if recent and valid_tip and sample.status == "coasting" and not self.await_neutral:
+        self.tracking_state = ("fallback" if sample.status == "fallback" else "coasting") if recent else "lost"
+        if recent and valid_tip and sample.status in ("coasting", "fallback") and not self.await_neutral:
             if sample.timestamp != self.last_sample:
                 point = self.map_point(sample.tip)
                 if all(math.isfinite(v) for v in point):
