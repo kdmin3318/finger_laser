@@ -25,7 +25,7 @@ def landmarks(tip=(0.8, 0.3)):
                                                (None, "mediapipe")])
 def test_fusion_uses_only_nearby_classic_tip(monkeypatch, classic_tip, source):
     mask = np.ones((10, 10), bool)
-    classic = Detection(tip=classic_tip, fingers=4, hand_mask=mask)
+    classic = Detection(tip=classic_tip, fingers=1, hand_mask=mask)
     detect = Mock(return_value=classic)
     monkeypatch.setattr(ClassicDetector, "detect", detect)
     mp = Mock(landmarks=landmarks())
@@ -45,7 +45,7 @@ def test_fusion_uses_only_nearby_classic_tip(monkeypatch, classic_tip, source):
     mp.close.assert_called_once()
 
 
-@pytest.mark.parametrize("points", [None, landmarks((0.3, 0.3)), landmarks((float("nan"), 0.3))])
+@pytest.mark.parametrize("points", [None, landmarks((-0.3, 0.3)), landmarks((float("nan"), 0.3))])
 def test_missing_invalid_or_outside_landmarks_fall_back(monkeypatch, points):
     monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection(tip=(0.85, 0.4), fingers=1))
     mp = Mock(landmarks=points)
@@ -57,7 +57,7 @@ def test_missing_invalid_or_outside_landmarks_fall_back(monkeypatch, points):
     assert out.source == "classic"
 
 
-def test_fusion_picks_contour_near_index_instead_of_another_fingertip(monkeypatch):
+def test_ambiguous_classic_fingers_do_not_pull_reliable_mediapipe_index(monkeypatch):
     contour = np.array([[25, 5], [20, 7], [2, 24]])
     monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection(
         tip=(0.1, 0.9), fingers=2, contour=contour))
@@ -65,8 +65,8 @@ def test_fusion_picks_contour_near_index_instead_of_another_fingertip(monkeypatc
     mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=2)
     detector = HybridDetector(landmark_detector=mp)
     out = detector.detect(np.zeros((100, 100, 3), np.uint8))
-    assert out.source == "fused"
-    assert out.tip == pytest.approx((0.805, 0.3))
+    assert out.source == "mediapipe"
+    assert out.tip == pytest.approx((0.8, 0.3))
 
 
 def test_bent_index_cannot_activate_even_when_baseline_reports_one_finger(monkeypatch):
@@ -159,3 +159,77 @@ def test_continuous_verified_classic_fallback_is_not_mistaken_for_hand_loss(monk
     assert detector.detect(frame).tracking_state == "coasting"
     now[0] += 0.3
     assert detector.detect(frame).tracking_state == "lost"
+
+
+def test_valid_mediapipe_hand_outside_classic_crop_is_not_discarded(monkeypatch):
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection(tip=(0.9, 0.8), fingers=1))
+    points = landmarks()
+    for point in points:
+        point.x -= 0.5
+    mp = Mock(landmarks=points)
+    mp.detect.return_value = Detection(tip=(0.3, 0.3), fingers=1)
+    out = HybridDetector(region=(0.62, 0.05, 1, 1), landmark_detector=mp).detect(np.zeros((720, 1280, 3), np.uint8))
+    assert out.source == "mediapipe" and out.tracking_state == "tracked"
+    assert out.tip == pytest.approx((0.3, 0.3))
+    assert out.raw_classic == (0.9, 0.8) and out.raw_mediapipe == (0.3, 0.3)
+
+
+def test_fast_coherent_hand_motion_does_not_become_false_dropout(monkeypatch):
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection())
+    points = landmarks()
+    mp = Mock(landmarks=points)
+    mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    detector.detect(frame)
+    for point in points:
+        point.x -= 0.3
+    mp.detect.return_value = Detection(tip=(0.5, 0.3), fingers=1)
+    out = detector.detect(frame)
+    assert out.tracking_state == "tracked"
+    assert out.tip == pytest.approx((0.5, 0.3))
+    assert out.finger_metrics is not None and out.finger_vectors is not None
+
+
+@pytest.mark.parametrize("width,height", [(1280, 720), (640, 360)])
+def test_classic_processing_pixels_and_mediapipe_full_frame_coordinates_match(monkeypatch, width, height):
+    # ROI crop 원점(.6w,.1h), 처리 픽셀 중심을 전체 프레임 정규화 좌표로 바꾼다.
+    region, scale = (0.6, 0.1, 1, 1), 4
+    cx, cy = round(0.2 * width / scale - 0.5), round(0.2 * height / scale - 0.5)
+    expected = ((int(region[0] * width) + (cx + 0.5) * scale) / width,
+                (int(region[1] * height) + (cy + 0.5) * scale) / height)
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection(
+        tip=expected, fingers=1, contour=np.array([[cx, cy]])))
+    mp = Mock(landmarks=landmarks(expected))
+    mp.detect.return_value = Detection(tip=expected, fingers=1)
+    out = HybridDetector(region=region, landmark_detector=mp).detect(np.zeros((height, width, 3), np.uint8))
+    assert out.raw_classic == pytest.approx(out.raw_mediapipe)
+    assert out.fused_tip == pytest.approx(expected)
+
+
+def test_tracker_mirrors_once_and_both_detectors_receive_identical_frame(monkeypatch):
+    from apps import overlay
+    seen = []
+    monkeypatch.setattr(ClassicDetector, "detect", lambda self, frame: seen.append(("classic", frame.copy())) or Detection())
+    mp = Mock(landmarks=None)
+    mp.detect.side_effect = lambda frame: seen.append(("mp", frame.copy())) or Detection()
+    detector = HybridDetector(landmark_detector=mp)
+    tracker = overlay.Tracker(overlay.POINT_ROI, lambda: detector)
+    original = np.zeros((72, 128, 3), np.uint8)
+    original[..., 0] = np.arange(128, dtype=np.uint8)
+    reads = [0]
+    def read():
+        reads[0] += 1
+        if reads[0] == 3:
+            tracker.stop_event.set()
+        return True, original.copy()
+    camera = Mock()
+    camera.read.side_effect = read
+    monkeypatch.setattr(overlay, "open_camera", lambda: camera)
+    tracker.run()
+    assert tracker.error is None
+    for i in range(0, len(seen), 2):
+        np.testing.assert_array_equal(seen[i][1], seen[i + 1][1])
+        np.testing.assert_array_equal(seen[i][1], original[:, ::-1])
+    assert tracker.latest_tracking_sample().frame_size == (128, 72)
+    camera.release.assert_called_once()

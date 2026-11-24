@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from hybrid.tracking import IndexTracker, finger_metrics, finger_states
+from hybrid.coordinates import normalized_point
 from pointer.detector import ClassicDetector, Detection
 
 
@@ -16,6 +17,11 @@ class HybridDetection(Detection):
     finger_states: tuple | None = None
     finger_metrics: tuple | None = None
     tracking_state: str = "tracked"
+    finger_vectors: tuple | None = None
+    raw_classic: tuple | None = None
+    raw_mediapipe: tuple | None = None
+    fused_tip: tuple | None = None
+    rejection: str | None = None
 
 
 class HybridDetector(ClassicDetector):
@@ -38,6 +44,7 @@ class HybridDetector(ClassicDetector):
         self.last_tip = self.classic_anchor = None
         self.fusion_offset = None
         self.coast_time = 0.18
+        self.last_landmarks = None
 
     def detect(self, frame):
         start = time.perf_counter()
@@ -46,6 +53,9 @@ class HybridDetector(ClassicDetector):
         landmark = self.landmark_detector.detect(frame)
         landmark_end = time.perf_counter()
         out = self._combine(frame, classic, landmark, self.clock())
+        out.raw_classic, out.raw_mediapipe = classic.tip, landmark.tip
+        if out.fused_tip is None:
+            out.fused_tip = out.tip
         end = time.perf_counter()
         out.timings = {**classic.timings, **landmark.timings,
                        "classic_total": classic_end - start,
@@ -59,7 +69,7 @@ class HybridDetector(ClassicDetector):
             out.tracking_state = "coasting"
             out.tip = self.last_tip
             # 마지막에 같은 손으로 확인된 고전 검출 좌표의 변위만 짧게 사용한다.
-            if (classic.active and self.classic_anchor is not None
+            if (classic.active and normalized_point(classic.tip) and self.classic_anchor is not None
                     and math.dist(classic.tip, self.classic_anchor) <= 0.06):
                 out.tip = tuple(p + c - a for p, c, a in
                                 zip(self.last_tip, classic.tip, self.classic_anchor))
@@ -74,37 +84,49 @@ class HybridDetector(ClassicDetector):
             self.index_tracker.reset()
             self.fusion_offset = None
             self.classic_anchor = None
+            self.last_landmarks = None
         return out
 
     def _combine(self, frame, classic, landmark, now):
         out = HybridDetection(**vars(classic), source="classic" if classic.tip else "none")
         points = self.landmark_detector.landmarks
         if points is None or len(points) != 21 or landmark.tip is None:
+            out.rejection = "missing_landmarks"
             return self._missing(out, classic, now)
         snapshot = tuple((float(p.x), float(p.y), float(p.z)) for p in points)
         if not all(math.isfinite(v) for p in snapshot for v in p):
+            out.rejection = "nonfinite_landmarks"
             return self._missing(out, classic, now)
         x, y = snapshot[8][:2]
         x0, y0, x1, y1 = self.region
-        if not (x0 <= x < x1 and y0 <= y < y1):
+        # region은 NumPy 탐색 crop이다. 전체 프레임에서 검출한 MediaPipe 좌표를 이 crop으로
+        # 잘라 버리면 유효한 검지를 버리고 잘못된 Classic fallback으로 전환할 수 있다.
+        if not normalized_point((x, y)):
+            out.rejection = "invalid_mediapipe_coordinate"
             return self._missing(out, classic, now)
         out.landmarks = snapshot
         out.tip = (x, y)
         h, w = frame.shape[:2]
         out.finger_states = finger_states(snapshot, aspect=w / h)
         out.finger_metrics = finger_metrics(snapshot, aspect=w / h)
+        out.finger_vectors = tuple(tuple((snapshot[tip][axis] - snapshot[base][axis])
+                                        * (w / h if axis != 1 else 1)
+                                        for axis in range(3)) for tip, base in ((8, 5), (12, 9)))
         out.fingers = (out.finger_states.count("extended")
                        if out.finger_states[0] == "extended" else 0)
         out.source = "mediapipe"
-        candidate = classic.tip
+        candidate = classic.tip if normalized_point(classic.tip) else None
         if classic.contour is not None and len(classic.contour):
             # 고전 검출기가 다른 손가락 끝을 골라도 검지 가까운 윤곽만 결합한다.
             px0, py0 = int(x0 * w), int(y0 * h)
             candidates = (classic.contour.astype(float) + 0.5) * self.scale
             candidates = (candidates + (px0, py0)) / (w, h)
-            candidate = candidates[np.argmin(np.sum((candidates - out.tip) ** 2, axis=1))]
+            candidates = candidates[np.isfinite(candidates).all(axis=1)
+                                    & (candidates >= 0).all(axis=1) & (candidates <= 1).all(axis=1)]
+            candidate = (candidates[np.argmin(np.sum((candidates - out.tip) ** 2, axis=1))]
+                         if len(candidates) else None)
         offset = (0.0, 0.0)
-        if candidate is not None and math.dist(candidate, out.tip) <= 0.06:
+        if classic.active and candidate is not None and math.dist(candidate, out.tip) <= 0.06:
             offset = tuple(0.25 * (c - m) for m, c in zip(out.tip, candidate))
             out.source = "fused"
         # 전체 좌표가 아닌 두 검출기의 작은 차이만 완만하게 바꾼다.
@@ -114,13 +136,32 @@ class HybridDetector(ClassicDetector):
             dt = max(0.001, now - self.last_landmark_time) if self.last_landmark_time is not None else 0.03
             alpha = min(1.0, dt / (0.08 + dt))
             self.fusion_offset = tuple(a + alpha * (b - a) for a, b in zip(self.fusion_offset, offset))
-        out.tip = self.index_tracker.update(tuple(a + b for a, b in zip(out.tip, self.fusion_offset)), now)
+        proposed = tuple(a + b for a, b in zip(out.tip, self.fusion_offset))
+        coherent = False
+        if self.last_landmarks is not None:
+            tip_delta = np.subtract(snapshot[8][:2], self.last_landmarks[8][:2])
+            # 손 전체 또는 검지 PIP도 함께 움직인 경우는 고립된 손끝 이상치가 아니다.
+            coherent = any(np.linalg.norm(tip_delta - np.subtract(snapshot[i][:2], self.last_landmarks[i][:2]))
+                           <= 0.06 for i in (0, 6, 9))
+            if not coherent and np.linalg.norm(tip_delta) > self.index_tracker.max_jump:
+                previous = finger_metrics(self.last_landmarks, aspect=w / h)[0]
+                current = out.finger_metrics[0]
+                # 손가락을 접으며 MCP 쪽으로 이동하는 큰 변위는 클릭에 필요한 관측이다.
+                coherent = (previous is not None and current is not None
+                            and previous[0] - current[0] >= 8
+                            and math.dist(snapshot[8], snapshot[5])
+                            <= math.dist(self.last_landmarks[8], self.last_landmarks[5]))
+        out.fused_tip = proposed
+        out.tip = self.index_tracker.update(proposed, now, allow_jump=coherent)
         if out.tip is None:
             # 단발성 좌표 이상은 추적 손실로 취급하지 않는다. 클릭에는 사용하지 않는다.
-            return self._missing(HybridDetection(**vars(classic), source="held"), classic, now)
+            held = HybridDetection(**vars(classic), source="held", fused_tip=proposed,
+                                   rejection="isolated_tip_jump")
+            return self._missing(held, classic, now)
         self.last_tip, self.last_landmark_time = out.tip, now
         self.last_observed_time = now
-        self.classic_anchor = (classic.tip if classic.tip is not None
+        self.last_landmarks = snapshot
+        self.classic_anchor = (classic.tip if normalized_point(classic.tip)
                                and math.dist(classic.tip, out.tip) <= 0.06 else None)
         return out
 

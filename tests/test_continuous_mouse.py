@@ -209,3 +209,13 @@ def test_verified_classic_fallback_can_move_longer_without_rearming_clicks():
     assert controller.tracking_state == "fallback"
     feed(controller, now, BENT, 1.5, 10)
     backend.click.assert_not_called()
+
+
+def test_normal_fast_motion_is_not_subject_to_click_recovery_speed_cap():
+    motion = CursorMotion()
+    motion.aim((0, 0), 0, 0)
+    motion.aim((400, 0), 0.03, 0.03)
+    assert motion.render(0.06) == pytest.approx((400, 0))
+    motion.stop(0.07)
+    motion.aim((1000, 0), 0.08, 0.08)
+    assert motion.render(0.096)[0] - 400 <= 40
