@@ -233,3 +233,38 @@ def test_tracker_mirrors_once_and_both_detectors_receive_identical_frame(monkeyp
         np.testing.assert_array_equal(seen[i][1], original[:, ::-1])
     assert tracker.latest_tracking_sample().frame_size == (128, 72)
     camera.release.assert_called_once()
+
+
+def test_old_fusion_offset_cannot_push_valid_mediapipe_out_of_camera_bounds(monkeypatch):
+    now = [1.0]
+    classic = [Detection(tip=(0.95, 0.3), fingers=1)]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: classic[0])
+    mp = Mock(landmarks=landmarks((0.9, 0.3)))
+    mp.detect.return_value = Detection(tip=(0.9, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    assert detector.detect(frame).source == "fused"
+    classic[0] = Detection()
+    mp.landmarks = landmarks((0.999, 0.3))
+    mp.detect.return_value = Detection(tip=(0.999, 0.3), fingers=1)
+    now[0] += 0.03
+    out = detector.detect(frame)
+    assert out.tip == pytest.approx((0.999, 0.3))
+    assert out.rejection == "invalid_fusion_correction"
+
+
+def test_classic_displacement_cannot_accumulate_outside_normalized_camera(monkeypatch):
+    now = [1.0]
+    classic = [Detection(tip=(0.98, 0.3), fingers=1)]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: classic[0])
+    mp = Mock(landmarks=landmarks((0.995, 0.3)))
+    mp.detect.return_value = Detection(tip=(0.995, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    initial = detector.detect(frame).tip
+    classic[0] = Detection(tip=(1.0, 0.3), fingers=1)
+    mp.landmarks = None
+    now[0] += 0.03
+    out = detector.detect(frame)
+    assert out.tip == initial
+    assert out.rejection == "invalid_classic_fallback"

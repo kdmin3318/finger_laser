@@ -71,12 +71,17 @@ class HybridDetector(ClassicDetector):
             # 마지막에 같은 손으로 확인된 고전 검출 좌표의 변위만 짧게 사용한다.
             if (classic.active and normalized_point(classic.tip) and self.classic_anchor is not None
                     and math.dist(classic.tip, self.classic_anchor) <= 0.06):
-                out.tip = tuple(p + c - a for p, c, a in
-                                zip(self.last_tip, classic.tip, self.classic_anchor))
-                out.source = "classic"
-                out.tracking_state = "fallback"
-                self.last_tip, self.classic_anchor = out.tip, classic.tip
-                self.last_observed_time = now
+                proposed = tuple(p + c - a for p, c, a in
+                                 zip(self.last_tip, classic.tip, self.classic_anchor))
+                if normalized_point(proposed):
+                    out.tip = proposed
+                    out.source = "classic"
+                    out.tracking_state = "fallback"
+                    self.last_tip, self.classic_anchor = out.tip, classic.tip
+                    self.last_observed_time = now
+                else:
+                    out.source = "held"
+                    out.rejection = "invalid_classic_fallback"
             else:
                 out.source = "held"
             out.fingers = 1
@@ -137,6 +142,11 @@ class HybridDetector(ClassicDetector):
             alpha = min(1.0, dt / (0.08 + dt))
             self.fusion_offset = tuple(a + alpha * (b - a) for a, b in zip(self.fusion_offset, offset))
         proposed = tuple(a + b for a, b in zip(out.tip, self.fusion_offset))
+        if not normalized_point(proposed):
+            # 이전 프레임의 보정량이 카메라 경계를 넘기면 유효한 MediaPipe 관측을 사용한다.
+            proposed = out.tip
+            self.fusion_offset = (0.0, 0.0)
+            out.source, out.rejection = "mediapipe", "invalid_fusion_correction"
         coherent = False
         if self.last_landmarks is not None:
             tip_delta = np.subtract(snapshot[8][:2], self.last_landmarks[8][:2])
