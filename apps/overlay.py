@@ -269,6 +269,10 @@ class LaserOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        if hasattr(screen, "geometryChanged"):
+            self.setScreen(screen)
+            screen.geometryChanged.connect(lambda *_: self.setGeometry(screen.geometry()))
+            screen.logicalDotsPerInchChanged.connect(lambda *_: self.setGeometry(screen.geometry()))
         self.setGeometry(screen.geometry())
         self.pos = None                  # 화면에 그려지는 (평활된) 위치
         self.vel = QPointF(0, 0)         # 스프링 평활용 속도(px/s)
@@ -424,7 +428,7 @@ class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
     def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None, trace_writer=None,
-                 use_saved_calibration=True):
+                 use_saved_calibration=True, dpi_info=None):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.gate, self.classic = gate, classic
@@ -434,10 +438,17 @@ class ControlWindow(QWidget):
         self.use_saved_calibration = use_saved_calibration
         self.homography, info = load_calibration(geo.width(), geo.height()) if use_saved_calibration else (None, None)
         self.calib_err = info["mean_err_px"] if info else None
+        if tracker.debug:
+            print("Calibration " + json.dumps(dict(active=self.homography is not None,
+                  ignored=not use_saved_calibration, logical_size=(geo.width(), geo.height()),
+                  stored_screen_units=info.get("screen_coordinate_space", "legacy_qt_logical") if info else None,
+                  stored_dpr=info.get("screen_dpr") if info else None)), flush=True)
         self.calibration_info = info
         self.mapping_camera_size = None
         self.last_mapping = None
         self.trace = trace_writer
+        self.dpi_info = dpi_info
+        self.display_signature = self._display_signature()
         tracker.calib_cam_pts = info["cam"] if info else None
         self.cal = None                    # 캘리브레이션 진행 상태
         self.notice, self.notice_until = "", 0.0
@@ -468,6 +479,7 @@ class ControlWindow(QWidget):
         self.timer.start(16)  # 약 60Hz로 레이저를 다시 그린다
 
     def tick(self):
+        self._sync_display_context()
         if self.tracker.error:
             if self.mouse is not None:
                 self.mouse.reset()
@@ -516,7 +528,9 @@ class ControlWindow(QWidget):
             self.trace.write(dict(event="frame", now=self.mouse.clock() if self.mouse is not None else time.perf_counter(),
                                   sample=sample, mapping=mapping, projection=projection,
                                   allowed=self.overlay.enabled and self.cal is None,
-                                  mouse=mouse_snapshot(self.mouse), observed_cursor=observed))
+                                  mouse=mouse_snapshot(self.mouse), observed_cursor=observed,
+                                  display_signature=self.display_signature,
+                                  expected_physical_cursor=self._expected_physical_cursor()))
 
         if preview is not None and self.tracker.want_preview:
             h, w = preview.shape[:2]
@@ -572,6 +586,56 @@ class ControlWindow(QWidget):
         return dict(roi=self.roi, geometry=(geo.x(), geo.y(), geo.width(), geo.height()),
                     homography=self.homography, camera_size=getattr(self, "mapping_camera_size", None),
                     calibration_camera_size=info.get("camera_size"))
+
+    def _display_signature(self):
+        geo = self.overlay.geometry()
+        return (geo.x(), geo.y(), geo.width(), geo.height(), self.overlay.devicePixelRatioF())
+
+    def _sync_display_context(self):
+        signature = self._display_signature()
+        if signature == self.display_signature:
+            return
+        previous = self.display_signature
+        self.display_signature = signature
+        if self.cal is not None:
+            self.cancel_calibration("화면 배율/배치가 바뀌어 진행 중인 캘리브레이션을 취소했습니다.")
+        invalidated = previous[2:4] != signature[2:4] and self.homography is not None
+        if invalidated:
+            self.homography = self.calib_err = self.calibration_info = None
+            self.tracker.calib_cam_pts = None
+            self._notify("화면 논리 크기 변경: 기존 보정 파일은 보존하고 이번 실행의 보정을 해제했습니다(c로 다시 보정).")
+        if self.mouse is not None:
+            self.mouse.reset()
+            self.mouse.last_click_position = None
+        self.euro.reset()
+        self.last_sample_t = self.target = None
+        self.overlay.pos = None
+        self.overlay.vel = QPointF(0, 0)
+        self.overlay.trail.clear()
+        self.overlay.alpha = 0.0
+        self.overlay.update()
+        if self.dpi_info is not None:
+            from hybrid.dpi import dpi_snapshot
+            self.dpi_info = dpi_snapshot(QGuiApplication.instance())
+        if self.trace is not None:
+            self.trace.write(dict(event="display_changed", before=previous, after=signature,
+                                  calibration_invalidated=invalidated, dpi=self.dpi_info))
+
+    def _expected_physical_cursor(self):
+        if self.dpi_info is None or self.mouse is None or self.mouse.output_position is None:
+            return None
+        if self.dpi_info["windows"].get("native_geometry_units") != "physical":
+            return None
+        from hybrid.dpi import logical_to_native
+        name = self.overlay.screen().name()
+        screen = next((s for s in self.dpi_info["screens"] if s["name"] == name), None)
+        if screen is None or screen["native_geometry"] is None:
+            return None
+        try:
+            return logical_to_native(self.mouse.output_position, self.display_signature[:4],
+                                     screen["native_geometry"], self.display_signature[4])
+        except ValueError:
+            return None
 
     # ---- 9점 캘리브레이션 ----
     def start_calibration(self):
@@ -655,7 +719,7 @@ class ControlWindow(QWidget):
                       cam=[list(c) for c in cal["cam"]], targets=[list(t) for t in cal["targets"]],
                       created=time.strftime("%Y-%m-%d %H:%M:%S"))
         record.update(coordinate_space="mirrored_normalized_camera", camera_size=self.mapping_camera_size,
-                      roi=self.roi, screen_dpr=self.overlay.devicePixelRatioF())
+                      screen_coordinate_space="qt_logical_local", roi=self.roi, screen_dpr=self.overlay.devicePixelRatioF())
         DATA.mkdir(exist_ok=True)
         if not np.isfinite(err) or err > CALIB_MAX_ERR * diag:
             (DATA / "calibration_failed.json").write_text(json.dumps(record, ensure_ascii=False, indent=1),
@@ -759,12 +823,17 @@ def main():
             from baseline.mediapipe_detector import MediaPipeDetector
             return MediaPipeDetector()
 
+    from hybrid.dpi import configure_qt_dpi, dpi_snapshot
+    configure_qt_dpi()
     app = QApplication(sys.argv)
+    dpi_info = dpi_snapshot(app)
     screens = QGuiApplication.screens()
     for i, s in enumerate(screens):
         g = s.geometry()
-        print(f"모니터 {i}: {s.name()} {g.width()}x{g.height()} @({g.x()},{g.y()})", flush=True)
+        print(f"모니터 {i}: {s.name()} 논리 {g.width()}x{g.height()} @({g.x()},{g.y()}) DPR={s.devicePixelRatio():g}", flush=True)
     screen = screens[args.screen] if args.screen is not None else QGuiApplication.primaryScreen()
+    if args.debug_tracking or args.trace_tracking is not None:
+        print("DPI " + json.dumps(dpi_info, ensure_ascii=False), flush=True)
 
     trace = None
     if args.trace_tracking is not None:
@@ -773,6 +842,7 @@ def main():
             trace = TrackingTrace(args.trace_tracking, dict(
                 roi=args.roi, classic_region=args.region, detector=args.detector, mirror_applications=1,
                 ignore_calibration=args.ignore_calibration,
+                dpi=dpi_info,
                 camera_units="normalized full mirrored frame", screen_units="Qt logical global pixels",
                 screen_geometry=[screen.geometry().x(), screen.geometry().y(), screen.geometry().width(), screen.geometry().height()],
                 screen_dpr=screen.devicePixelRatio(),
@@ -790,7 +860,7 @@ def main():
         mouse_backend = WindowsMouseBackend(screen=screen)
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
                             classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend, trace_writer=trace,
-                            use_saved_calibration=not args.ignore_calibration)
+                            use_saved_calibration=not args.ignore_calibration, dpi_info=dpi_info)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)

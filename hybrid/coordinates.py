@@ -88,6 +88,10 @@ def valid_calibration(data, width, height):
             return False
         if not np.isfinite(camera).all() or not np.isfinite(targets).all():
             return False
+        if data.get("screen_coordinate_space", "qt_logical_local") != "qt_logical_local":
+            return False
+        if not ((targets >= 0).all() and (targets <= (width, height)).all()):
+            return False
         if not ((camera >= 0).all() and (camera <= 1).all()):
             return False
         if np.any(np.ptp(targets, axis=0) < np.array([width, height]) * 0.4):

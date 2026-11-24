@@ -146,3 +146,45 @@ def test_ignore_calibration_preserves_saved_file_and_skips_loading(control, monk
     loader.assert_not_called()
     assert saved.read_text(encoding="utf-8") == "private calibration"
     isolated.deleteLater()
+
+
+def test_scale_change_cancels_old_click_and_invalidates_pixel_calibration_without_deleting_file(control, monkeypatch, tmp_path):
+    import numpy as np
+    import json
+    from hybrid.trace import TrackingTrace
+    from apps.replay_tracking import replay
+    window, tracker, now = control
+    saved = tmp_path / "calibration.json"
+    saved.write_text("keep existing calibration", encoding="utf-8")
+    monkeypatch.setattr(overlay, "CALIB_PATH", saved)
+    path = tmp_path / "scale_change.jsonl"
+    window.trace = TrackingTrace(path, {})
+    frames(window, tracker, now, LEFT, 10)
+    assert window.mouse.gesture.armed == "left"
+    window.homography = np.array([[1920, 0, 0], [0, 1080, 0], [0, 0, 1]])
+    window.overlay.setGeometry(QRect(0, 0, 2304, 1440))
+    monkeypatch.setattr(window.overlay, "devicePixelRatioF", lambda: 1.25)
+    frames(window, tracker, now, BENT, 10)
+    assert window.homography is None
+    window.mouse.backend.click.assert_not_called()
+    assert saved.read_text() == "keep existing calibration"
+    window.trace.close()
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    changed = next(row for row in events if row["event"] == "display_changed")
+    assert changed["after"] == [0, 0, 2304, 1440, 1.25]
+    assert changed["calibration_invalidated"]
+    assert replay(path)["clicks"] == []
+
+
+def test_monitor_origin_change_keeps_local_homography_but_clears_global_click_anchor(control):
+    import numpy as np
+    window, tracker, now = control
+    frames(window, tracker, now, LEFT, 10)
+    h = np.array([[1920, 0, 0], [0, 1080, 0], [0, 0, 1]])
+    window.homography = h
+    window.calib_err = 0
+    window.overlay.setGeometry(QRect(0, 0, 1920, 1080))
+    frames(window, tracker, now, BENT, 5)
+    assert window.homography is h
+    assert window.mouse.click_anchor is None
+    window.mouse.backend.click.assert_not_called()

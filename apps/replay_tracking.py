@@ -62,6 +62,9 @@ def replay(path):
                 camera_samples.clear()
                 continue
             if row["event"] != "frame" or row.get("mouse") is None:
+                if row["event"] == "display_changed":
+                    controller.reset()
+                    controller.last_click_position = None
                 continue
             frames += 1
             now[0], mapping[0] = row["now"], row["mapping"]
