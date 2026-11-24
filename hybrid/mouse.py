@@ -5,6 +5,8 @@ import time
 from hybrid.gestures import FlexClickGesture
 from hybrid.motion import CursorMotion
 from hybrid.tracking import TrackingSample
+from hybrid.coordinates import normalized_point
+from hybrid.history import BendHistory, BendOnset
 
 
 class MouseController:
@@ -14,6 +16,7 @@ class MouseController:
         self.stale_after = stale_after
         self.gesture = FlexClickGesture()
         self.motion = CursorMotion()
+        self.history = BendHistory()
         self.click_counts = {"left": 0, "right": 0}
         self.last_click_position = None
         self.enabled = True
@@ -30,6 +33,8 @@ class MouseController:
         self.sample_stable = False
         self.tracking_state = "idle"
         self.rejection_reason = None
+        self.history.clear()
+        self.click_anchor = self.click_onset = None
 
     @property
     def position(self):
@@ -49,7 +54,7 @@ class MouseController:
         now = self.clock()
         try:
             age = now - sample.timestamp
-            valid_tip = sample.tip is not None and all(math.isfinite(v) for v in sample.tip)
+            valid_tip = normalized_point(sample.tip)
             if (not 0 <= age <= self.stale_after or not valid_tip
                     or sample.states is None or sample.status != "tracked"):
                 self._missing(sample, now, valid_tip and 0 <= age <= self.stale_after)
@@ -59,6 +64,7 @@ class MouseController:
                 self._render(now)  # 새 영상이 없어도 UI 주기로 보간한다.
                 if self.sample_stable:
                     self.stable_position = self.position
+                    self.history.update_displayed(sample.timestamp, self.output_position)
                 return
             if self.last_sample is not None and sample.timestamp < self.last_sample:
                 self.gesture.reset()
@@ -66,10 +72,6 @@ class MouseController:
             self.last_sample, self.last_valid_time = sample.timestamp, now
             self.sample_stable = False
             point = self.map_point(sample.tip)
-            if point is None or not all(math.isfinite(v) for v in point):
-                self._reject_mapping(now)
-                return
-            self.rejection_reason = None
             if len(sample.states) != 4:
                 self._missing(sample, now, False)
                 return
@@ -83,16 +85,28 @@ class MouseController:
                     return
                 self.await_neutral, self.release_mode = False, None
             was_frozen = self.gesture.frozen
+            mode = self.gesture.armed or neutral
+            baseline = self.history.baseline(sample.timestamp, mode) if mode is not None else None
+            onset = (self.history.onset(sample, self.gesture.armed)
+                     if self.gesture.armed is not None and not was_frozen else None)
+            if baseline is not None and baseline.sample.metrics is not None and not was_frozen:
+                self.gesture.reference = baseline.sample.metrics
             # 이동보다 먼저 굽힘을 판정한다. 아직 extended인 초기 굽힘도 계측값으로 감지한다.
-            button = self.gesture.update(sample.states, sample.timestamp, sample.metrics)
+            button = self.gesture.update(sample.states, sample.timestamp, sample.metrics, onset=onset)
             if self.gesture.frozen:
                 if not was_frozen:
-                    self.motion.stop(now, self.stable_position or self.position)
+                    self.click_onset = onset or BendOnset(
+                        baseline.sample.timestamp if baseline is not None else sample.timestamp,
+                        baseline.screen if baseline is not None else self.stable_position or self.position,
+                        self.gesture.mode, None, None, "categorical_bend")
+                    self.click_anchor = self.click_onset.position
+                    self.motion.stop(now, self.click_anchor)
                     self.release_mode = self.gesture.mode
                 self.tracking_state = "frozen"
             else:
                 neutral = self.gesture.neutral_pose(sample.states)
                 if was_frozen:
+                    self.history.clear()
                     if neutral is None or neutral != self.release_mode:
                         self.await_neutral = True
                     else:
@@ -103,10 +117,16 @@ class MouseController:
                         self.uncertain_since = now
                 else:
                     self.uncertain_since = None
-                can_move = neutral is not None or (uncertain and now - self.uncertain_since <= 0.12)
+                # 손가락 자세와 위치 관측의 신뢰도를 구분한다. 다른 손가락/각도의 불확실성으로
+                # 유효한 검지 위치 추적을 중단하지 않는다.
+                can_move = sample.states[0] in ("extended", "transition")
                 if self.await_neutral:
                     can_move = False
                 if can_move:
+                    if point is None or not all(math.isfinite(v) for v in point):
+                        self._reject_mapping(now)
+                        return
+                    self.rejection_reason = None
                     self.await_neutral = False
                     self.motion.aim(point, sample.timestamp, now)
                     self.tracking_state = "tracking"
@@ -114,6 +134,7 @@ class MouseController:
                     self.motion.stop(now)
                     self.tracking_state = "uncertain"
             self._render(now)
+            self.history.append(sample, self.output_position, neutral if not self.gesture.frozen else None)
             if not self.gesture.frozen and self.gesture.neutral_pose(sample.states) is not None:
                 # 초기 굽힘 때의 좌표를 덮어쓰지 않도록 기준 자세에 가까운 관측만 저장한다.
                 finger = 0 if self.gesture.neutral_pose(sample.states) == "left" else 1
@@ -135,6 +156,7 @@ class MouseController:
             self.reset()
 
     def _missing(self, sample, now, valid_tip):
+        self.history.clear()
         self.sample_stable = False
         was_frozen = self.gesture.frozen
         self.gesture.reset()  # 짧은 검출 실패도 대기 중 클릭은 취소한다.
@@ -160,6 +182,7 @@ class MouseController:
             self.release_mode = None
 
     def _reject_mapping(self, now):
+        self.history.clear()
         self.gesture.reset()
         self.motion.stop(now)
         self.sample_stable = False

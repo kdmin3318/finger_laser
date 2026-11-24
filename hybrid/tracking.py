@@ -11,6 +11,12 @@ class TrackingSample:
     source: str = "unknown"
     status: str = "tracked"
     metrics: tuple | None = None
+    finger_vectors: tuple | None = None
+    raw_classic: tuple | None = None
+    raw_mediapipe: tuple | None = None
+    fused_tip: tuple | None = None
+    frame_size: tuple | None = None
+    rejection: str | None = None
 
 
 def finger_metrics(points, aspect=1.0):
@@ -66,7 +72,7 @@ class IndexTracker:
     def reset(self):
         self.tip = self.pending = self.timestamp = None
 
-    def update(self, tip, timestamp):
+    def update(self, tip, timestamp, allow_jump=False):
         if tip is None:
             self.reset()
             return None
@@ -74,7 +80,7 @@ class IndexTracker:
                                          or timestamp - self.timestamp > self.reset_after):
             self.reset()
         self.timestamp = timestamp
-        if self.tip is not None and math.dist(tip, self.tip) > self.max_jump:
+        if not allow_jump and self.tip is not None and math.dist(tip, self.tip) > self.max_jump:
             if self.pending is None or math.dist(tip, self.pending) > self.confirmation_radius:
                 self.pending = tip
                 return None

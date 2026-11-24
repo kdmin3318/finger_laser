@@ -137,7 +137,13 @@ class Tracker(threading.Thread):
                     self.tracking_sample = TrackingSample(*self.interaction,
                         source=getattr(out, "source", "classic"),
                         status=getattr(out, "tracking_state", "tracked"),
-                        metrics=getattr(out, "finger_metrics", None))
+                        metrics=getattr(out, "finger_metrics", None),
+                        finger_vectors=getattr(out, "finger_vectors", None),
+                        raw_classic=getattr(out, "raw_classic", None),
+                        raw_mediapipe=getattr(out, "raw_mediapipe", None),
+                        fused_tip=getattr(out, "fused_tip", out.tip),
+                        frame_size=(frame.shape[1], frame.shape[0]),
+                        rejection=getattr(out, "rejection", None))
                     self.debug_info = debug_info
         except Exception as e:  # 초기화뿐 아니라 실행 중 오류도 컨트롤 창에 표시한다
             self.error = f"{type(e).__name__}: {e}"

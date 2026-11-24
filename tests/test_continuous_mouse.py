@@ -71,15 +71,15 @@ def test_brief_ambiguous_index_pose_keeps_moving_but_cancels_click_preparation()
     backend.click.assert_not_called()
 
 
-def test_long_ambiguous_pose_stops_without_erasing_cursor_position():
+def test_ambiguous_angle_does_not_stop_a_valid_landmark_position():
     controller, backend, now = setup_controller()
     feed(controller, now, LEFT, 0, 10)
     feed(controller, now, ("transition", "bent", "bent", "bent"), 0.3, 10, tip=(0.6, 0.5))
     position = controller.position
-    assert controller.tracking_state == "uncertain"
+    assert controller.tracking_state == "tracking"
     assert position is not None
     feed(controller, now, ("transition", "bent", "bent", "bent"), 0.6, 10, tip=(0.9, 0.5))
-    assert controller.position == position
+    assert controller.position[0] > position[0]
     backend.click.assert_not_called()
 
 
