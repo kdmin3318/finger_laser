@@ -33,7 +33,7 @@ def valid_homography(matrix):
         return False
 
 
-def map_mouse_point(tip, roi, geometry, homography=None):
+def map_mouse_point(tip, roi, geometry, homography=None, camera_size=None, calibration_camera_size=None):
     """입력은 반전된 전체 카메라의 정규화 좌표, 출력은 Qt 전역 논리 좌표다."""
     if not normalized_point(tip):
         return MappingResult(False, "invalid_camera_coordinate", tip)
@@ -44,6 +44,13 @@ def map_mouse_point(tip, roi, geometry, homography=None):
         return MappingResult(False, "invalid_screen_geometry", tip)
     denominator = None
     if homography is not None:
+        if camera_size and calibration_camera_size:
+            if (len(camera_size) != 2 or len(calibration_camera_size) != 2
+                    or not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+                               for size in (camera_size, calibration_camera_size) for v in size)):
+                return MappingResult(False, "invalid_calibration_camera_size", tip)
+            if abs(camera_size[0] / camera_size[1] - calibration_camera_size[0] / calibration_camera_size[1]) > 0.01:
+                return MappingResult(False, "calibration_camera_aspect_changed", tip)
         if not valid_homography(homography):
             return MappingResult(False, "invalid_homography", tip)
         h = np.asarray(homography, float)
@@ -69,6 +76,12 @@ def map_mouse_point(tip, roi, geometry, homography=None):
 def valid_calibration(data, width, height):
     """기존 9점 저장 형식을 검사하고, 저장된 오차가 아닌 실제 재투영 오차를 확인한다."""
     try:
+        if data.get("coordinate_space", "mirrored_normalized_camera") != "mirrored_normalized_camera":
+            return False
+        camera_size = data.get("camera_size")
+        if camera_size is not None and (len(camera_size) != 2 or not all(
+                isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in camera_size)):
+            return False
         h = np.asarray(data["H"], float)
         camera, targets = np.asarray(data["cam"], float), np.asarray(data["targets"], float)
         if not valid_homography(h) or camera.shape != (9, 2) or targets.shape != (9, 2):

@@ -106,3 +106,43 @@ def test_laser_and_cursor_share_frozen_coordinate_and_bounded_resume(control):
     assert window.mouse.last_click_position == anchor
     assert window.mouse.click_counts == {"left": 1, "right": 0}
     assert all(abs(b[0] - a[0]) <= 40 for a, b in zip(positions, positions[1:]))
+
+
+def test_qt_trace_contains_raw_fused_roi_and_final_coordinates(control, tmp_path):
+    import json
+    from hybrid.trace import TrackingTrace
+    from hybrid.tracking import TrackingSample
+    from apps.replay_tracking import replay
+    window, tracker, now = control
+    path = tmp_path / "qt.jsonl"
+    window.trace = TrackingTrace(path, dict(screen_dpr=2.0, mirror_applications=1))
+    now[0] += 0.03
+    tracker.tip, tracker.tip_time, tracker.active = (0.8, 0.3), now[0], True
+    tracker.interaction = (now[0], tracker.tip, LEFT)
+    tracker.tracking_sample = TrackingSample(*tracker.interaction, source="fused",
+        raw_classic=(0.81, 0.31), raw_mediapipe=(0.8, 0.3), fused_tip=(0.8, 0.3), frame_size=(1280, 720))
+    window.tick()
+    window.trace.close()
+    row = json.loads(path.read_text().splitlines()[1])
+    assert row["sample"]["raw_classic"] == [0.81, 0.31]
+    assert row["sample"]["frame_size"] == [1280, 720]
+    assert row["mapping"]["roi"] == list(window.roi)
+    assert row["projection"]["valid"] is True
+    assert row["mouse"]["screen"] == list(window.mouse.output_position)
+    assert replay(path)["final_screen"] == window.mouse.output_position
+
+
+def test_ignore_calibration_preserves_saved_file_and_skips_loading(control, monkeypatch, tmp_path):
+    window, tracker, now = control
+    saved = tmp_path / "saved_calibration.json"
+    saved.write_text("private calibration", encoding="utf-8")
+    monkeypatch.setattr(overlay, "CALIB_PATH", saved)
+    loader = Mock(side_effect=AssertionError("saved calibration must not be loaded"))
+    monkeypatch.setattr(overlay, "load_calibration", loader)
+    isolated = overlay.ControlWindow(tracker, window.overlay, window.roi, use_saved_calibration=False)
+    isolated.timer.stop()
+    assert isolated.homography is None
+    isolated._restore_preview_points()
+    loader.assert_not_called()
+    assert saved.read_text(encoding="utf-8") == "private calibration"
+    isolated.deleteLater()

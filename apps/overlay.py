@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -143,7 +144,8 @@ class Tracker(threading.Thread):
                         raw_mediapipe=getattr(out, "raw_mediapipe", None),
                         fused_tip=getattr(out, "fused_tip", out.tip),
                         frame_size=(frame.shape[1], frame.shape[0]),
-                        rejection=getattr(out, "rejection", None))
+                        rejection=getattr(out, "rejection", None),
+                        timings=tuple(out.timings.items()))
                     self.debug_info = debug_info
         except Exception as e:  # 초기화뿐 아니라 실행 중 오류도 컨트롤 창에 표시한다
             self.error = f"{type(e).__name__}: {e}"
@@ -421,15 +423,21 @@ class LaserOverlay(QWidget):
 class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
-    def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None):
+    def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None, trace_writer=None,
+                 use_saved_calibration=True):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.gate, self.classic = gate, classic
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
         geo = overlay.geometry()
-        self.homography, info = load_calibration(geo.width(), geo.height())
+        self.use_saved_calibration = use_saved_calibration
+        self.homography, info = load_calibration(geo.width(), geo.height()) if use_saved_calibration else (None, None)
         self.calib_err = info["mean_err_px"] if info else None
+        self.calibration_info = info
+        self.mapping_camera_size = None
+        self.last_mapping = None
+        self.trace = trace_writer
         tracker.calib_cam_pts = info["cam"] if info else None
         self.cal = None                    # 캘리브레이션 진행 상태
         self.notice, self.notice_until = "", 0.0
@@ -481,8 +489,10 @@ class ControlWindow(QWidget):
         else:
             self.euro.reset()
             self.target = None
+        sample = self.tracker.latest_tracking_sample()
+        self.mapping_camera_size = sample.frame_size
         if self.mouse is not None:
-            self.mouse.update(self.tracker.latest_tracking_sample(),
+            self.mouse.update(sample,
                               allowed=self.overlay.enabled and self.cal is None)
         shared_mouse = self.mouse is not None and self.mouse.enabled and self.cal is None
         if shared_mouse:
@@ -491,6 +501,22 @@ class ControlWindow(QWidget):
             geo = self.overlay.geometry()
             self.target = QPointF(position[0] - geo.x(), position[1] - geo.y()) if visible else None
         self.overlay.step(self.target, visible, immediate=shared_mouse)
+        if self.trace is not None:
+            from hybrid.coordinates import map_mouse_point
+            from hybrid.trace import mouse_snapshot
+            mapping = self._mapping_context()
+            projection = map_mouse_point(sample.tip, **mapping) if sample.tip is not None else None
+            observed = None
+            if self.mouse is not None and callable(getattr(self.mouse.backend, "cursor_state", None)):
+                try:
+                    result = self.mouse.backend.cursor_state()
+                    observed = result if isinstance(result, dict) else None
+                except OSError:
+                    pass
+            self.trace.write(dict(event="frame", now=self.mouse.clock() if self.mouse is not None else time.perf_counter(),
+                                  sample=sample, mapping=mapping, projection=projection,
+                                  allowed=self.overlay.enabled and self.cal is None,
+                                  mouse=mouse_snapshot(self.mouse), observed_cursor=observed))
 
         if preview is not None and self.tracker.want_preview:
             h, w = preview.shape[:2]
@@ -513,6 +539,10 @@ class ControlWindow(QWidget):
             extra += " · 마우스 " + ("켜짐" if self.mouse.enabled else "일시정지") + " (m 전환)"
             if self.mouse.error:
                 extra += f"\n마우스 오류: {self.mouse.error}"
+            if self.mouse.tracking_state == "mapping_rejected" and self.last_mapping is not None:
+                extra += f"\n좌표 보류: {self.last_mapping.reason} (ROI/캘리브레이션을 확인하세요)"
+        if self.trace is not None and self.trace.error:
+            extra += f"\n추적 기록 오류: {self.trace.error}"
         debug_info = self.tracker.latest_debug()
         if debug_info is not None:
             from hybrid.diagnostics import format_debug
@@ -532,11 +562,16 @@ class ControlWindow(QWidget):
 
     def _mouse_point(self, tip):
         from hybrid.coordinates import map_mouse_point
-        geo = self.overlay.geometry()
-        result = map_mouse_point(tip, self.roi,
-                                 (geo.x(), geo.y(), geo.width(), geo.height()), self.homography)
+        result = map_mouse_point(tip, **ControlWindow._mapping_context(self))
         self.last_mapping = result
         return result.screen if result.valid else None
+
+    def _mapping_context(self):
+        geo = self.overlay.geometry()
+        info = getattr(self, "calibration_info", None) or {}
+        return dict(roi=self.roi, geometry=(geo.x(), geo.y(), geo.width(), geo.height()),
+                    homography=self.homography, camera_size=getattr(self, "mapping_camera_size", None),
+                    calibration_camera_size=info.get("camera_size"))
 
     # ---- 9점 캘리브레이션 ----
     def start_calibration(self):
@@ -557,7 +592,7 @@ class ControlWindow(QWidget):
 
     def _restore_preview_points(self):
         """미리보기의 초록 영역을 지금 쓰는(저장된) 캘리브레이션 기준으로 되돌린다."""
-        info = load_calibration(self.overlay.width(), self.overlay.height())[1]
+        info = load_calibration(self.overlay.width(), self.overlay.height())[1] if self.use_saved_calibration else None
         self.tracker.calib_cam_pts = info["cam"] if (info and self.homography is not None) else None
 
     def _calibration_step(self, tip, tip_time, found):
@@ -619,6 +654,8 @@ class ControlWindow(QWidget):
         record = dict(H=h.tolist(), width=geo.width(), height=geo.height(), mean_err_px=err,
                       cam=[list(c) for c in cal["cam"]], targets=[list(t) for t in cal["targets"]],
                       created=time.strftime("%Y-%m-%d %H:%M:%S"))
+        record.update(coordinate_space="mirrored_normalized_camera", camera_size=self.mapping_camera_size,
+                      roi=self.roi, screen_dpr=self.overlay.devicePixelRatioF())
         DATA.mkdir(exist_ok=True)
         if not np.isfinite(err) or err > CALIB_MAX_ERR * diag:
             (DATA / "calibration_failed.json").write_text(json.dumps(record, ensure_ascii=False, indent=1),
@@ -627,12 +664,15 @@ class ControlWindow(QWidget):
             self._notify(f"캘리브레이션 실패: 평균 오차 {err:.0f}px 가 너무 큽니다. 다시 해 주세요(c).")
             return
         self.homography, self.calib_err = h, err
+        self.use_saved_calibration = True
+        self.calibration_info = record
         CALIB_PATH.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
         self.tracker.calib_cam_pts = list(cal["cam"])
         self._notify(f"캘리브레이션 완료: 평균 오차 {err:.0f}px (저장됨)")
 
     def clear_calibration(self):
         self.homography, self.calib_err = None, None
+        self.calibration_info = None
         self.tracker.calib_cam_pts = None
         if CALIB_PATH.exists():
             CALIB_PATH.unlink()
@@ -670,6 +710,8 @@ class ControlWindow(QWidget):
             self.tracker.commands.append("skin")
 
     def closeEvent(self, e):
+        if self.trace is not None:
+            self.trace.close()
         if self.mouse is not None:
             self.mouse.reset()
         self.tracker.stop_event.set()
@@ -691,6 +733,8 @@ def main():
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     ap.add_argument("--debug-tracking", action="store_true", help="FPS/처리 시간/검출기/클릭 상태 표시 및 1초 간격 출력")
+    ap.add_argument("--trace-tracking", type=Path, metavar="JSONL", help="관절/원시 좌표/ROI/변환/클릭 이력을 JSONL로 기록")
+    ap.add_argument("--ignore-calibration", action="store_true", help="저장 파일을 보존하고 이번 실행에서는 기존 보정을 사용하지 않음")
     args = ap.parse_args()
     from hybrid.coordinates import valid_roi
     if not valid_roi(args.roi) or not valid_roi(args.region):
@@ -722,7 +766,21 @@ def main():
         print(f"모니터 {i}: {s.name()} {g.width()}x{g.height()} @({g.x()},{g.y()})", flush=True)
     screen = screens[args.screen] if args.screen is not None else QGuiApplication.primaryScreen()
 
-    tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking)
+    trace = None
+    if args.trace_tracking is not None:
+        from hybrid.trace import TrackingTrace
+        try:
+            trace = TrackingTrace(args.trace_tracking, dict(
+                roi=args.roi, classic_region=args.region, detector=args.detector, mirror_applications=1,
+                ignore_calibration=args.ignore_calibration,
+                camera_units="normalized full mirrored frame", screen_units="Qt logical global pixels",
+                screen_geometry=[screen.geometry().x(), screen.geometry().y(), screen.geometry().width(), screen.geometry().height()],
+                screen_dpr=screen.devicePixelRatio(),
+                screens=[dict(name=s.name(), geometry=[s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height()],
+                              dpr=s.devicePixelRatio()) for s in screens]))
+        except OSError as exc:
+            ap.error(f"추적 기록 파일을 열 수 없습니다: {exc}")
+    tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking or trace is not None)
     tracker.start()
     overlay = LaserOverlay(screen)
     overlay.show()
@@ -731,7 +789,8 @@ def main():
         from hybrid.windows_mouse import WindowsMouseBackend
         mouse_backend = WindowsMouseBackend(screen=screen)
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
-                            classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend)
+                            classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend, trace_writer=trace,
+                            use_saved_calibration=not args.ignore_calibration)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)

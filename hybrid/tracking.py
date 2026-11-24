@@ -17,6 +17,7 @@ class TrackingSample:
     fused_tip: tuple | None = None
     frame_size: tuple | None = None
     rejection: str | None = None
+    timings: tuple = ()
 
 
 def finger_metrics(points, aspect=1.0):

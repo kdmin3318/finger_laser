@@ -1,0 +1,59 @@
+"""선택적 JSONL 관측 기록. 영상/이미지는 기록하지 않는다."""
+from dataclasses import asdict, is_dataclass
+import json
+import math
+import time
+import uuid
+
+
+def plain(value):
+    if is_dataclass(value):
+        return plain(asdict(value))
+    if isinstance(value, dict):
+        return {key: plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if hasattr(value, "tolist"):
+        return plain(value.tolist())
+    return value
+
+
+class TrackingTrace:
+    def __init__(self, path, context):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = path.open("a", encoding="utf-8")
+        self.error = None
+        self.session = uuid.uuid4().hex
+        self.last_flush = time.perf_counter()
+        self.write(dict(event="session", schema=1, context=context))
+
+    def write(self, record):
+        if self.error is not None:
+            return
+        try:
+            self.file.write(json.dumps(plain(dict(record, session=self.session)), allow_nan=False) + "\n")
+            if time.perf_counter() - self.last_flush >= 1:
+                self.file.flush()
+                self.last_flush = time.perf_counter()
+        except OSError as exc:
+            self.error = str(exc)
+
+    def close(self):
+        try:
+            self.file.close()
+        except OSError as exc:
+            self.error = str(exc)
+
+
+def mouse_snapshot(mouse):
+    if mouse is None:
+        return None
+    return dict(enabled=mouse.enabled, motion=mouse.tracking_state, phase=mouse.gesture.phase,
+                recovering=mouse.motion.recovering,
+                screen=mouse.output_position, anchor=mouse.click_anchor, onset=mouse.click_onset,
+                counts=dict(mouse.click_counts), clicked_at=mouse.last_click_position,
+                rejection=mouse.rejection_reason,
+                history=[dict(timestamp=r.sample.timestamp, camera=r.sample.tip, screen=r.screen,
+                              metrics=r.sample.metrics, mode=r.mode) for r in mouse.history.records])

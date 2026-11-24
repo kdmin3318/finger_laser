@@ -74,3 +74,11 @@ def test_native_backend_passes_explicit_screen_and_logical_coordinates(monkeypat
     monkeypatch.setattr(QCursor, "setPos", setter)
     backend.move_to(-720, 450)
     setter.assert_called_once_with(backend.screen, -720, 450)
+
+
+def test_calibration_from_changed_camera_aspect_is_rejected():
+    h = [[1440, 0, 0], [0, 900, 0], [0, 0, 1]]
+    result = map_mouse_point((0.5, 0.5), POINT_ROI, (0, 0, 1440, 900), h,
+                             camera_size=(640, 480), calibration_camera_size=(1280, 720))
+    assert result.reason == "calibration_camera_aspect_changed"
+    assert result.screen is None

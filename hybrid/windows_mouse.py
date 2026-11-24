@@ -66,3 +66,13 @@ class WindowsMouseBackend:
             release = (_Input * 1)(events[1])
             self.send_input(1, release, ctypes.sizeof(_Input))
             raise OSError("Windows가 마우스 입력을 전달하지 못했습니다.")
+
+    def cursor_state(self):
+        from ctypes import wintypes
+        from PySide6.QtGui import QCursor
+        logical = QCursor.pos(self.screen) if self.screen is not None else QCursor.pos()
+        point = wintypes.POINT()
+        physical = None
+        if ctypes.windll.user32.GetPhysicalCursorPos(ctypes.byref(point)):
+            physical = (point.x, point.y)
+        return dict(qt_logical=(logical.x(), logical.y()), windows_physical=physical)
