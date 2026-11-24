@@ -117,3 +117,14 @@ def test_current_interaction_drops_lost_hand_instead_of_reusing_old_tip(monkeypa
     timestamp, tip, states = tracker.latest_interaction()
     assert timestamp > 0
     assert tip is states is None  # 마우스에는 손실을 즉시 알린다.
+
+
+def test_optional_worker_diagnostics_and_capture_timestamp(monkeypatch):
+    tracker = overlay.Tracker(overlay.POINT_ROI, ClassicDetector, debug=True)
+    run_tracker(monkeypatch, tracker)
+    assert tracker.error is None
+    info = tracker.latest_debug()
+    assert info["fps"] > 0
+    assert info["classic_ms"] > 0
+    assert info["frame_age_ms"] >= info["preview_ms"] >= 0
+    assert tracker.latest_tracking_sample().timestamp == tracker.latest_interaction()[0]

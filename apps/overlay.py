@@ -10,7 +10,7 @@
   q/ESC 종료, Space 레이저 켜기/끄기, p 미리보기, g 검지 조건 켜기/끄기
   c 9점 캘리브레이션 시작(진행 중 ESC 로 취소), x 캘리브레이션 지우기
   (classic) b 배경 저장(손 빼고), s 피부색 샘플(하늘색 상자에 손바닥)
-  (--mouse) m 마우스 일시정지/재개, 검지 굽힘 좌클릭, 검지·중지 굽힘 우클릭
+  (--mouse) m 마우스 일시정지/재개, 검지 굽힘 좌클릭, 검지를 편 채 중지 굽힘 우클릭
 실행 예: python -m apps.overlay                       (classic, 주 모니터)
         python -m apps.overlay --detector mediapipe
         python -m apps.overlay --detector hybrid --mouse
@@ -70,7 +70,7 @@ def smooth_damp(cur, target, vel, smooth_time, dt):
 class Tracker(threading.Thread):
     """카메라 + 손 추적을 별도 스레드에서 돌리고 최신 결과만 보관한다."""
 
-    def __init__(self, roi, make_detector):
+    def __init__(self, roi, make_detector, debug=False):
         super().__init__(daemon=True)
         self.roi = roi
         self.make_detector = make_detector
@@ -91,6 +91,8 @@ class Tracker(threading.Thread):
         self.error = None
         self.interaction = (0.0, None, None)  # 현재 프레임 시각/검지/굽힘 상태(이전 좌표 재사용 금지)
         self.tracking_sample = None
+        self.debug = debug
+        self.debug_info = None
 
     def run(self):
         cap = None
@@ -98,9 +100,16 @@ class Tracker(threading.Thread):
             cap = open_camera()
             self.detector = self.make_detector()
             prev = time.perf_counter()
+            frame_times = deque(maxlen=60)
+            diagnostics = None
+            if self.debug:
+                from hybrid.diagnostics import TrackingDiagnostics
+                diagnostics = TrackingDiagnostics()
             classic = isinstance(self.detector, ClassicDetector)
             while not self.stop_event.is_set():
+                loop_start = time.perf_counter()
                 ok, frame = cap.read()
+                captured_at = time.perf_counter()
                 if not ok:
                     self.error = "프레임을 읽지 못했습니다."
                     break
@@ -110,21 +119,26 @@ class Tracker(threading.Thread):
                 out = self.detector.detect(frame)
 
                 now = time.perf_counter()
-                fps = 0.9 * self.fps + 0.1 / max(now - prev, 1e-6)
-                prev = now
-
                 preview = self._draw_preview(frame, out, classic) if self.want_preview else None
+                published_at = time.perf_counter()
+                frame_times.append(published_at)
+                fps = ((len(frame_times) - 1) / max(published_at - frame_times[0], 1e-6)
+                       if len(frame_times) > 1 else 1 / max(published_at - prev, 1e-6))
+                debug_info = (diagnostics.record(published_at, (captured_at - loop_start) * 1000,
+                              (published_at - now) * 1000, (published_at - captured_at) * 1000, out)
+                              if diagnostics is not None else None)
                 with self.lock:
                     if out.tip is not None:
                         self.tip, self.tip_time = out.tip, now
                     self.active, self.fingers = out.active, out.fingers
                     self.fps = fps
                     self.preview = preview
-                    self.interaction = (now, out.tip, getattr(out, "finger_states", None))
+                    self.interaction = (captured_at, out.tip, getattr(out, "finger_states", None))
                     self.tracking_sample = TrackingSample(*self.interaction,
                         source=getattr(out, "source", "classic"),
                         status=getattr(out, "tracking_state", "tracked"),
                         metrics=getattr(out, "finger_metrics", None))
+                    self.debug_info = debug_info
         except Exception as e:  # 초기화뿐 아니라 실행 중 오류도 컨트롤 창에 표시한다
             self.error = f"{type(e).__name__}: {e}"
         finally:
@@ -194,6 +208,10 @@ class Tracker(threading.Thread):
             if self.tracking_sample is not None and self.tracking_sample.timestamp == self.interaction[0]:
                 return self.tracking_sample
             return TrackingSample(*self.interaction)
+
+    def latest_debug(self):
+        with self.lock:
+            return self.debug_info
 
 
 def map_to_screen(tip, roi, width, height, homography=None):
@@ -403,6 +421,7 @@ class ControlWindow(QWidget):
         self.cal = None                    # 캘리브레이션 진행 상태
         self.notice, self.notice_until = "", 0.0
         self.mouse = None
+        self.last_debug_print = 0.0
         if mouse_backend is not None:
             from hybrid.mouse import MouseController
             self.mouse = MouseController(mouse_backend, self._mouse_point)
@@ -481,6 +500,14 @@ class ControlWindow(QWidget):
             extra += " · 마우스 " + ("켜짐" if self.mouse.enabled else "일시정지") + " (m 전환)"
             if self.mouse.error:
                 extra += f"\n마우스 오류: {self.mouse.error}"
+        debug_info = self.tracker.latest_debug()
+        if debug_info is not None:
+            from hybrid.diagnostics import format_debug
+            debug_text = format_debug(debug_info, self.mouse)
+            extra += f"\n{debug_text}"
+            if time.perf_counter() - self.last_debug_print >= 1.0:
+                print(debug_text, flush=True)
+                self.last_debug_print = time.perf_counter()
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
         if self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
@@ -648,6 +675,7 @@ def main():
                     help="classic 검출기가 손을 찾는 카메라 영역(얼굴을 빼면 오검출이 준다)")
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
+    ap.add_argument("--debug-tracking", action="store_true", help="FPS/처리 시간/검출기/클릭 상태 표시 및 1초 간격 출력")
     args = ap.parse_args()
     if args.mouse and args.detector != "hybrid":
         ap.error("--mouse는 --detector hybrid와 함께 사용하세요.")
@@ -676,7 +704,7 @@ def main():
         print(f"모니터 {i}: {s.name()} {g.width()}x{g.height()} @({g.x()},{g.y()})", flush=True)
     screen = screens[args.screen] if args.screen is not None else QGuiApplication.primaryScreen()
 
-    tracker = Tracker(tuple(args.roi), make_detector)
+    tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking)
     tracker.start()
     overlay = LaserOverlay(screen)
     overlay.show()

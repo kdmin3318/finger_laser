@@ -14,7 +14,7 @@ class TrackingSample:
 
 
 def finger_metrics(points, aspect=1.0):
-    """검지부터 소지까지 extended/bent/transition을 반환한다.
+    """검지부터 소지까지 (PIP 각도, 손목 기준 길이 비율)을 반환한다.
 
     PIP 관절 각도와 손목 기준 길이를 함께 사용한다. x/y/z의 단위를 맞춰
     손 회전이나 가로 영상의 종횡비가 굽힘 판정을 왜곡하지 않게 한다.
@@ -38,6 +38,7 @@ def finger_metrics(points, aspect=1.0):
 
 
 def finger_states(points, aspect=1.0):
+    """연속 계측값을 extended/bent/transition 자세로 분류한다."""
     states = []
     for measurement in finger_metrics(points, aspect):
         if measurement is None:
