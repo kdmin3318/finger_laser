@@ -1,0 +1,59 @@
+"""회전과 종횡비를 고려한 손가락 자세 및 검지 위치 검증. 외부 모델 의존성 없음."""
+import math
+
+
+def finger_states(points, aspect=1.0):
+    """검지부터 소지까지 extended/bent/transition을 반환한다.
+
+    PIP 관절 각도와 손목 기준 길이를 함께 사용한다. x/y/z의 단위를 맞춰
+    손 회전이나 가로 영상의 종횡비가 굽힘 판정을 왜곡하지 않게 한다.
+    """
+    xyz = [(x * aspect, y, z * aspect) for x, y, z in points]
+    wrist = xyz[0]
+    states = []
+    for tip, pip, mcp in ((8, 6, 5), (12, 10, 9), (16, 14, 13), (20, 18, 17)):
+        a = tuple(x - y for x, y in zip(xyz[mcp], xyz[pip]))
+        b = tuple(x - y for x, y in zip(xyz[tip], xyz[pip]))
+        denom = math.dist(xyz[mcp], xyz[pip]) * math.dist(xyz[tip], xyz[pip])
+        pip_dist = math.dist(wrist, xyz[pip])
+        if denom < 1e-10 or pip_dist < 1e-10:
+            states.append("transition")
+            continue
+        cosine = sum(x * y for x, y in zip(a, b)) / denom
+        angle = math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+        ratio = math.dist(wrist, xyz[tip]) / pip_dist
+        if angle >= 150 and ratio >= 1.1:
+            states.append("extended")
+        elif angle <= 115 or ratio <= 1.02:
+            states.append("bent")
+        else:
+            states.append("transition")
+    return tuple(states)
+
+
+class IndexTracker:
+    """큰 단발성 좌표 튐은 버리고 연속된 새 위치는 빠르게 받아들인다."""
+
+    def __init__(self, max_jump=0.18, confirmation_radius=0.06, reset_after=0.25):
+        self.max_jump = max_jump
+        self.confirmation_radius = confirmation_radius
+        self.reset_after = reset_after
+        self.reset()
+
+    def reset(self):
+        self.tip = self.pending = self.timestamp = None
+
+    def update(self, tip, timestamp):
+        if tip is None:
+            self.reset()
+            return None
+        if self.timestamp is not None and (timestamp <= self.timestamp
+                                         or timestamp - self.timestamp > self.reset_after):
+            self.reset()
+        self.timestamp = timestamp
+        if self.tip is not None and math.dist(tip, self.tip) > self.max_jump:
+            if self.pending is None or math.dist(tip, self.pending) > self.confirmation_radius:
+                self.pending = tip
+                return None
+        self.tip, self.pending = tip, None
+        return tip

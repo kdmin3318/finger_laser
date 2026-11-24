@@ -164,7 +164,7 @@ class Tracker(threading.Thread):
             s0, s1 = norm_rect_px(SAMPLE_BOX, pw, ph)
             cv2.rectangle(img, s0, s1, (255, 255, 0), 2)            # 하늘색 피부 샘플 상자
             draw_detection(img, out, proc_to_frame(self.detector, frame.shape), scale_to_img=k)
-            if getattr(out, "landmarks", None) is not None:
+            if getattr(out, "landmarks", None) is not None and out.tip is not None:
                 cv2.circle(img, (int(out.tip[0] * pw), int(out.tip[1] * ph)), 8, (255, 0, 255), 2)
         elif out.tip is not None:
             color = (0, 0, 255) if out.active else (120, 120, 255)
