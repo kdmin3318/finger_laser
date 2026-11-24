@@ -65,6 +65,8 @@ def replay(path):
                 if row["event"] == "display_changed":
                     controller.reset()
                     controller.last_click_position = None
+                    backend.position = None
+                    backend.moves.append(None)  # 서로 다른 논리 좌표계 사이의 거리를 합산하지 않는다.
                 continue
             frames += 1
             now[0], mapping[0] = row["now"], row["mapping"]
@@ -80,7 +82,8 @@ def replay(path):
                 rejections[projection.reason] += 1
     return dict(session=session, frames=frames, camera_samples=len(camera_samples),
                 clicks=backend.clicks, sources=dict(sources), mapping_rejections=dict(rejections),
-                max_output_step=max((math.dist(a, b) for a, b in zip(backend.moves, backend.moves[1:])), default=0),
+                max_output_step=max((math.dist(a, b) for a, b in zip(backend.moves, backend.moves[1:])
+                                     if a is not None and b is not None), default=0),
                 final_screen=backend.position, os_input=False)
 
 

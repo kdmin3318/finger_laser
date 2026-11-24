@@ -74,3 +74,21 @@ def test_replay_uses_last_session_when_trace_is_appended(tmp_path):
     result = replay(path)
     assert result["session"] == last_session
     assert result["clicks"] == []
+
+
+def test_replay_does_not_compare_coordinates_from_different_dpi_planes(tmp_path):
+    from hybrid.tracking import TrackingSample
+    from tests.test_gestures import LEFT
+    path = tmp_path / "dpi_planes.jsonl"
+    trace = TrackingTrace(path, {})
+    for i, geometry in enumerate(((0, 0, 1440, 900), (0, 0, 2880, 1800))):
+        if i:
+            trace.write(dict(event="display_changed"))
+        trace.write(dict(event="frame", now=i * 0.03,
+                         sample=TrackingSample(i * 0.03, (0.5, 0.5), LEFT),
+                         mapping=dict(roi=(0, 0, 1, 1), geometry=geometry, homography=None),
+                         allowed=True, mouse=dict(enabled=True)))
+    trace.close()
+    result = replay(path)
+    assert result["final_screen"] == (1440, 900)
+    assert result["max_output_step"] == 0  # 중앙점은 물리적으로 같고 논리 좌표만 달라졌다.
