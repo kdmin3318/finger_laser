@@ -25,7 +25,8 @@ def create_landmarker():
     if not MODEL_PATH.exists():
         raise FileNotFoundError(f"모델 파일이 없습니다: {MODEL_PATH}\n받는 곳: {MODEL_URL}")
     options = vision.HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
+        # Windows의 한글 경로도 Python에서 읽은 바이트로 전달하면 로딩할 수 있다.
+        base_options=BaseOptions(model_asset_buffer=MODEL_PATH.read_bytes()),
         running_mode=vision.RunningMode.VIDEO,  # 프레임 간 추적 사용, 동기 호출
         num_hands=1,
     )
