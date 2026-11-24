@@ -1,7 +1,7 @@
 """투명 오버레이로 슬라이드(PPT) 위에 레이저 포인터 점 띄우기.
 
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
-- 손끝 검출기: classic(직접 구현한 고전 영상처리, 기본) 또는 mediapipe(비교용 베이스라인).
+- 손끝 검출기: classic(기본), mediapipe(비교용), hybrid(고전 영상처리 + MediaPipe).
 - 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
 - 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
   카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
@@ -164,6 +164,8 @@ class Tracker(threading.Thread):
             s0, s1 = norm_rect_px(SAMPLE_BOX, pw, ph)
             cv2.rectangle(img, s0, s1, (255, 255, 0), 2)            # 하늘색 피부 샘플 상자
             draw_detection(img, out, proc_to_frame(self.detector, frame.shape), scale_to_img=k)
+            if getattr(out, "landmarks", None) is not None:
+                cv2.circle(img, (int(out.tip[0] * pw), int(out.tip[1] * ph)), 8, (255, 0, 255), 2)
         elif out.tip is not None:
             color = (0, 0, 255) if out.active else (120, 120, 255)
             cv2.circle(img, (int(out.tip[0] * pw), int(out.tip[1] * ph)), 10, color, -1)
@@ -589,16 +591,20 @@ def main():
     ap.add_argument("--roi", type=float, nargs=4, default=POINT_ROI,
                     metavar=("X0", "Y0", "X1", "Y1"),
                     help="화면 전체에 대응시킬 카메라 영역(0~1 정규화, 미리보기의 노란 사각형)")
-    ap.add_argument("--detector", choices=("classic", "mediapipe"), default="classic",
-                    help="classic: 직접 구현(기본), mediapipe: 비교용 베이스라인")
+    ap.add_argument("--detector", choices=("classic", "mediapipe", "hybrid"), default="classic",
+                    help="classic: 직접 구현(기본), mediapipe: 비교용, hybrid: 두 검출기 결합")
     ap.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION, metavar=("X0", "Y0", "X1", "Y1"),
                     help="classic 검출기가 손을 찾는 카메라 영역(얼굴을 빼면 오검출이 준다)")
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     args = ap.parse_args()
 
-    if args.detector == "classic":
+    if args.detector in ("classic", "hybrid"):
         def make_detector():
-            det = ClassicDetector(region=tuple(args.region))
+            detector_type = ClassicDetector
+            if args.detector == "hybrid":
+                from hybrid.detector import HybridDetector
+                detector_type = HybridDetector
+            det = detector_type(region=tuple(args.region))
             if SKIN_PATH.exists():
                 det.skin = SkinModel.load(SKIN_PATH)
             return det
@@ -619,7 +625,7 @@ def main():
     overlay = LaserOverlay(screen)
     overlay.show()
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
-                            classic=args.detector == "classic")
+                            classic=args.detector in ("classic", "hybrid"))
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)
