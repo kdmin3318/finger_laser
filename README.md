@@ -230,6 +230,64 @@ Classic의 잘못된 좌표 대신 MediaPipe 좌표를 채택하는 것을 추�
 MSMF/DirectShow 모두 카메라 0을 열지 못했으므로, 실제 손의 굽힘·빠른 이동·DPI별 클릭 응답은
 웹캠 기록으로 별도 확인해야 한다. 자동 테스트 통과를 실제 웹캠 문제 해결 확인으로 대신하지 않는다.
 
+### Windows DPI와 논리·물리 좌표
+
+좌표 전달 경로는 `카메라 정규화 → Qt 화면 내부 논리 좌표 → Qt 전역 논리 좌표 → QCursor → Windows 물리 좌표`다.
+`QScreen.geometry()`와 오버레이·클릭 고정 좌표는 모두 Qt 논리 픽셀을 사용한다.
+`WindowsMouseBackend.move_to()`는 선택한 QScreen과 논리 좌표를 `QCursor.setPos()`에 전달한다.
+DPR 적용은 Qt가 수행한다. 호출 전에 x/y를 다시 DPR로 곱하면 이중 배율이 된다.
+Windows SendInput에는 버튼 down/up만 전달하며 MOVE/ABSOLUTE 좌표 플래그는 사용하지 않는다.
+카메라 프레임 크기는 화면 DPI와 독립적이며 검출 좌표는 실제 `frame.shape`로 정규화한다.
+
+Qt 6는 기본으로 Per-Monitor V2를 사용한다. 이번 점검에서는 Python 시작·OpenCV/PySide6 import
+후에는 Unaware, QApplication 생성 후에는 프로세스와 GUI 스레드가 모두 Per-Monitor V2인 것을 확인했다.
+초기화 전에 `PassThrough` 반올림 정책을 지정해 125%·150% 소수 배율을 유지한다.
+명시적인 `QT_SCALE_FACTOR_ROUNDING_POLICY` 환경 설정이나 이미 생성된 Qt 앱의 정책은 보존한다.
+이미 UI가 생성된 뒤 Windows 프로세스 DPI 설정을 다시 변경하지 않는다.
+참고: [Qt High DPI](https://doc.qt.io/qt-6/highdpi.html),
+[Windows DPI Awareness 설정 시점](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setprocessdpiawarenesscontext).
+
+`--debug-tracking` 실행 시작 시 DPI Awareness, 논리/네이티브 화면 크기, DPR, 반올림 정책,
+DPI 관련 환경 변수와 `Calibration active=true/false`를 출력한다. 보정 사용 여부는 이 로그로 확인한다.
+`--trace-tracking`에는 `expected_physical_cursor` 예측값과 실제 `observed_cursor.windows_physical`도 기록한다.
+예측값은 선택 모니터의 네이티브 원점에 화면 내부 논리 변위×DPR을 더해 계산하며 입력에는 사용하지 않는다.
+Windows의 다중 모니터 원점 전체를 DPR로 곱하지 않는다. Qt 화면 사이의 비어 있는 영역도 입력에서 거절한다.
+
+실행 중 논리 화면 크기·원점·DPR이 바뀌면 클릭 준비·고정 좌표·관측 이력을 초기화한다.
+논리 크기가 달라지면 기존 보정을 이번 실행에서 해제하며 저장 파일은 보존한다. 원점만 바뀌면
+화면 내부 좌표용 보정은 유지한다. 보정 파일의 targets가 논리 화면 범위를 벗어나거나 출력 좌표계가
+물리 픽셀로 선언돼 있으면 로드하지 않는다. 예전의 유효한 논리 좌표 보정 파일은 계속 읽을 수 있다.
+
+카메라 없이 독립적으로 확인할 수 있다.
+
+```bash
+python -m apps.dpi_diagnostics --output data/dpi_current.json
+python -m apps.dpi_diagnostics --probe-cursor --output data/dpi_probe.json
+python -m apps.dpi_diagnostics --effective-scales 1 1.25 1.5 2 --probe-cursor --output data/dpi_profiles.json
+```
+
+첫 명령은 조회만 한다. `--probe-cursor`는 다섯 위치로 커서를 이동한 뒤 원래 물리 위치를 복원하며
+클릭을 보내지 않는다. 손추적 마우스 제어는 `m`으로 일시정지한 뒤 진단한다.
+`--effective-scales`는 실제 기본 DPR을 조회하고 독립 자식 Qt 프로세스의 배율을 조절한다.
+시스템 해상도와 Windows 배율 설정은 변경하지 않는다. 운영 코드에 2880×1800이나 200%를 고정하지 않는다.
+
+2026-11-25, Windows 물리 화면 2880×1800·기본 배율 200%에서 실제 커서 좌표를 대조한 결과:
+
+| Qt 유효 배율 | Qt 논리 화면 | 중앙 논리 좌표 → 관측한 물리 좌표 | 5개 지점 최대 오차 |
+|---|---|---|---:|
+| 100% | 2880×1800 | (1440,900) → (1440,900) | 0px |
+| 125% | 2304×1440 | (1152,720) → (1440,900) | 0px |
+| 150% | 1920×1200 | (960,600) → (1440,900) | 0px |
+| 200% | 1440×900 | (720,450) → (1440,900) | 0px |
+
+네 프로세스 모두 Per-Monitor V2였고, 각 진단의 커서 복원은 성공했으며 클릭은 0회였다.
+200%는 기존 시스템 설정 그대로의 측정이다. 나머지 배율은 Qt의 프로세스별 배율 시험이며
+Windows 설정을 각각 변경한 실측과는 구분한다. 음수 원점·혼합 DPI·화면 변경 중 클릭 취소는
+회귀 테스트로 검증했다. 실제 다중 모니터는 이번 측정 환경에 없었다.
+데스크톱 접근이 제한된 실행 환경에서는 `physical_cursor_query_failed`와 error 5가 나올 수 있다.
+이때는 커서를 이동하지 않고 실패를 기록하며, 초기값 (0,0)을 관측 좌표로 간주하지 않는다.
+정상 변환 경로에서 DPI 이중 적용은 재현되지 않았으므로, 웹캠의 추적·ROI·보정 문제와 분리해서 확인한다.
+
 ## 폴더 구조
 
 ```
