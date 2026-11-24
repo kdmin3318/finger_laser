@@ -67,7 +67,9 @@ class FlexClickGesture:
         neutral = self.neutral_pose(states)
         if self.frozen:
             # 같은 준비 자세로 돌아와 짧게 안정된 후에만 고정을 해제한다.
-            if neutral == self.mode and not self._closing(metrics, 0 if self.mode == "left" else 1):
+            released = (self.phase in ("clicked", "cancelled")
+                        or not self._closing(metrics, 0 if self.mode == "left" else 1))
+            if neutral == self.mode and released:
                 if self.release_since is None:
                     self.release_since = timestamp
                 if timestamp - self.release_since >= 0.09:

@@ -131,3 +131,17 @@ def test_motion_fills_one_frame_without_long_smoothing_tail():
     motion.aim((30, 0), 0.03, 0.03)
     assert motion.render(0.045) == pytest.approx((15, 0))
     assert motion.render(0.06) == pytest.approx((30, 0))
+
+
+def test_release_does_not_require_exact_old_joint_angle():
+    controller, backend, now = setup_controller()
+    for i in range(10):
+        now[0] = i * 0.03
+        controller.update(TrackingSample(now[0], (0.5, 0.5), LEFT, metrics=metrics()))
+    feed(controller, now, BENT, 0.3, 10)
+    for i in range(20):
+        now[0] = 0.6 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.6, 0.5), LEFT, metrics=metrics(index=155)))
+    assert not controller.gesture.frozen
+    assert controller.output_position == (600, 400)
+    backend.click.assert_called_once_with("left")
