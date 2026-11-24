@@ -185,3 +185,14 @@ def test_real_loss_clears_old_click_mode_before_new_hand_acquisition():
     feed(controller, now, LEFT, 0.73, 10, tip=(0.6, 0.5))
     assert controller.output_position[0] > 500
     backend.click.assert_not_called()
+
+
+def test_click_dispatch_reasserts_anchor_even_if_another_input_moved_os_cursor():
+    controller, backend, now = setup_controller()
+    os_position, clicked_at = [None], []
+    backend.move_to.side_effect = lambda x, y: os_position.__setitem__(0, (x, y))
+    backend.click.side_effect = lambda button: clicked_at.append((button, os_position[0]))
+    feed(controller, now, LEFT, 0, 10)
+    os_position[0] = (1200, 700)
+    feed(controller, now, BENT, 0.3, 10)
+    assert clicked_at == [("left", (500, 400))]

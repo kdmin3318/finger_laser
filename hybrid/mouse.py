@@ -123,6 +123,7 @@ class MouseController:
                     self.stable_position = self.position
                     self.sample_stable = True
             if button is not None and self.output_position is not None:
+                self.backend.move_to(*self.output_position)
                 self.backend.click(button)
                 self.click_counts[button] += 1
                 self.last_click_position = self.output_position

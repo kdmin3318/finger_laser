@@ -33,7 +33,7 @@ def test_cursor_freezes_during_flexion_and_clicks_once(pose, button):
     assert backend.move_to.call_count == 1
     backend.move_to.assert_called_with(500, 400)
     feed(controller, now, BENT if button == "left" else LEFT, 0.3, 30, tip=(0.5, 0.7))
-    assert backend.move_to.call_count == 1
+    assert all(call.args == (500, 400) for call in backend.move_to.call_args_list)
     backend.click.assert_called_once_with(button)
 
 
