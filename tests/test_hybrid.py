@@ -78,3 +78,60 @@ def test_bent_index_cannot_activate_even_when_baseline_reports_one_finger(monkey
     assert not out.active
     assert out.finger_states[0] == "bent"
     assert out.landmarks is not None  # 클릭 모듈에는 현재 굽힘을 전달한다.
+
+
+def test_short_landmark_dropout_uses_aligned_classic_motion_then_reports_loss(monkeypatch):
+    now = [1.0]
+    classic = [Detection(tip=(0.82, 0.32), fingers=1)]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: classic[0])
+    mp = Mock(landmarks=landmarks())
+    mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((72, 128, 3), np.uint8)
+    first = detector.detect(frame)
+    mp.landmarks = None
+    now[0] += 0.03
+    classic[0] = Detection(tip=(0.83, 0.32), fingers=1)
+    short = detector.detect(frame)
+    assert short.tip == pytest.approx((first.tip[0] + 0.01, first.tip[1]))
+    assert short.tracking_state == "coasting"
+    assert short.finger_states is None
+    now[0] += 0.3
+    assert detector.detect(frame).tracking_state == "lost"
+    now[0] += 0.03
+    mp.landmarks = landmarks()
+    assert detector.detect(frame).tracking_state == "tracked"
+
+
+def test_unmatched_classic_hand_cannot_jump_during_landmark_dropout(monkeypatch):
+    now = [1.0]
+    classic = [Detection()]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: classic[0])
+    mp = Mock(landmarks=landmarks())
+    mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((72, 128, 3), np.uint8)
+    first = detector.detect(frame)
+    now[0] += 0.03
+    mp.landmarks = None
+    classic[0] = Detection(tip=(0.2, 0.8), fingers=1)
+    coast = detector.detect(frame)
+    assert coast.tip == first.tip
+    assert coast.source == "held"
+
+
+def test_fusion_disappearing_does_not_remove_offset_in_one_step(monkeypatch):
+    now = [1.0]
+    classic = [Detection(tip=(0.85, 0.3), fingers=1)]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: classic[0])
+    mp = Mock(landmarks=landmarks())
+    mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((72, 128, 3), np.uint8)
+    first = detector.detect(frame)
+    classic[0] = Detection()
+    now[0] += 0.03
+    second = detector.detect(frame)
+    assert 0.8 < second.tip[0] < first.tip[0]
+    assert abs(second.tip[0] - first.tip[0]) < 0.005
+    assert second.timings["total"] >= second.timings["classic_total"] + second.timings["mediapipe_total"]

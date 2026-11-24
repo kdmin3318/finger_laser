@@ -1,8 +1,19 @@
 """회전과 종횡비를 고려한 손가락 자세 및 검지 위치 검증. 외부 모델 의존성 없음."""
 import math
+from dataclasses import dataclass
 
 
-def finger_states(points, aspect=1.0):
+@dataclass(frozen=True)
+class TrackingSample:
+    timestamp: float
+    tip: tuple | None
+    states: tuple | None
+    source: str = "unknown"
+    status: str = "tracked"
+    metrics: tuple | None = None
+
+
+def finger_metrics(points, aspect=1.0):
     """검지부터 소지까지 extended/bent/transition을 반환한다.
 
     PIP 관절 각도와 손목 기준 길이를 함께 사용한다. x/y/z의 단위를 맞춰
@@ -10,18 +21,29 @@ def finger_states(points, aspect=1.0):
     """
     xyz = [(x * aspect, y, z * aspect) for x, y, z in points]
     wrist = xyz[0]
-    states = []
+    metrics = []
     for tip, pip, mcp in ((8, 6, 5), (12, 10, 9), (16, 14, 13), (20, 18, 17)):
         a = tuple(x - y for x, y in zip(xyz[mcp], xyz[pip]))
         b = tuple(x - y for x, y in zip(xyz[tip], xyz[pip]))
         denom = math.dist(xyz[mcp], xyz[pip]) * math.dist(xyz[tip], xyz[pip])
         pip_dist = math.dist(wrist, xyz[pip])
         if denom < 1e-10 or pip_dist < 1e-10:
-            states.append("transition")
+            metrics.append(None)
             continue
         cosine = sum(x * y for x, y in zip(a, b)) / denom
         angle = math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
         ratio = math.dist(wrist, xyz[tip]) / pip_dist
+        metrics.append((angle, ratio))
+    return tuple(metrics)
+
+
+def finger_states(points, aspect=1.0):
+    states = []
+    for measurement in finger_metrics(points, aspect):
+        if measurement is None:
+            states.append("transition")
+            continue
+        angle, ratio = measurement
         if angle >= 150 and ratio >= 1.1:
             states.append("extended")
         elif angle <= 115 or ratio <= 1.02:
