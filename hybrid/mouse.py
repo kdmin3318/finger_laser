@@ -26,6 +26,8 @@ class MouseController:
         self.last_sample = self.output_position = self.stable_position = None
         self.last_valid_time = self.uncertain_since = None
         self.await_neutral = False
+        self.release_mode = None
+        self.sample_stable = False
         self.tracking_state = "idle"
 
     @property
@@ -54,23 +56,41 @@ class MouseController:
                 return
             if sample.timestamp == self.last_sample:
                 self._render(now)  # 새 영상이 없어도 UI 주기로 보간한다.
+                if self.sample_stable:
+                    self.stable_position = self.position
                 return
             if self.last_sample is not None and sample.timestamp < self.last_sample:
                 self.gesture.reset()
                 self.motion.stop(now)
             self.last_sample, self.last_valid_time = sample.timestamp, now
+            self.sample_stable = False
             if len(sample.states) != 4:
                 self._missing(sample, now, False)
                 return
+            neutral = self.gesture.neutral_pose(sample.states)
+            if self.await_neutral:
+                if neutral is None or self.release_mode is not None and neutral != self.release_mode:
+                    self.gesture.reset()
+                    self.motion.stop(now)
+                    self.tracking_state = "uncertain"
+                    self._render(now)
+                    return
+                self.await_neutral, self.release_mode = False, None
             was_frozen = self.gesture.frozen
             # 이동보다 먼저 굽힘을 판정한다. 아직 extended인 초기 굽힘도 계측값으로 감지한다.
             button = self.gesture.update(sample.states, sample.timestamp, sample.metrics)
             if self.gesture.frozen:
                 if not was_frozen:
                     self.motion.stop(now, self.stable_position or self.position)
+                    self.release_mode = self.gesture.mode
                 self.tracking_state = "frozen"
             else:
                 neutral = self.gesture.neutral_pose(sample.states)
+                if was_frozen:
+                    if neutral is None or neutral != self.release_mode:
+                        self.await_neutral = True
+                    else:
+                        self.release_mode = None
                 uncertain = "transition" in sample.states
                 if uncertain:
                     if self.uncertain_since is None:
@@ -78,7 +98,7 @@ class MouseController:
                 else:
                     self.uncertain_since = None
                 can_move = neutral is not None or (uncertain and now - self.uncertain_since <= 0.12)
-                if self.await_neutral and neutral is None:
+                if self.await_neutral:
                     can_move = False
                 if can_move:
                     self.await_neutral = False
@@ -101,6 +121,7 @@ class MouseController:
                         or (reference[finger][0] - measurement[0] < 4
                             and reference[finger][1] - measurement[1] < 0.04)):
                     self.stable_position = self.position
+                    self.sample_stable = True
             if button is not None and self.output_position is not None:
                 self.backend.click(button)
                 self.click_counts[button] += 1
@@ -111,6 +132,7 @@ class MouseController:
             self.reset()
 
     def _missing(self, sample, now, valid_tip):
+        self.sample_stable = False
         was_frozen = self.gesture.frozen
         self.gesture.reset()  # 짧은 검출 실패도 대기 중 클릭은 취소한다.
         if was_frozen:
@@ -127,6 +149,7 @@ class MouseController:
         self.last_sample = sample.timestamp
         if not recent:
             self.await_neutral = True
+            self.release_mode = None
 
     def _render(self, now):
         position = self.motion.render(now)

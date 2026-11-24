@@ -145,3 +145,43 @@ def test_release_does_not_require_exact_old_joint_angle():
     assert not controller.gesture.frozen
     assert controller.output_position == (600, 400)
     backend.click.assert_called_once_with("left")
+
+
+@pytest.mark.parametrize("pose,bend", [(LEFT, BENT), (RIGHT, LEFT)])
+def test_uncertainty_during_bend_keeps_lock_and_cannot_change_click_mode(pose, bend):
+    controller, backend, now = setup_controller()
+    feed(controller, now, pose, 0, 10)
+    feed(controller, now, bend, 0.3, 2, tip=(0.8, 0.8))
+    uncertain = (bend[0], bend[1], "transition", "bent")
+    feed(controller, now, uncertain, 0.36, 3, tip=(0.9, 0.9))
+    feed(controller, now, bend, 0.45, 15, tip=(0.9, 0.9))
+    assert controller.output_position == (500, 400)
+    backend.click.assert_not_called()
+    feed(controller, now, pose, 0.9, 10, tip=(0.6, 0.5))
+    assert controller.output_position[0] > 500
+
+
+def test_freeze_uses_last_displayed_interpolated_position_without_backward_jump():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    sample = (0.3, (0.53, 0.5), LEFT)
+    now[0] = 0.3
+    controller.update(sample)
+    now[0] = 0.315
+    controller.update(sample)
+    anchor = controller.output_position
+    assert 500 < anchor[0] < 530
+    feed(controller, now, BENT, 0.33, 10, tip=(0.9, 0.9))
+    assert controller.output_position == controller.last_click_position == anchor
+
+
+def test_real_loss_clears_old_click_mode_before_new_hand_acquisition():
+    controller, backend, now = setup_controller()
+    feed(controller, now, RIGHT, 0, 10)
+    feed(controller, now, LEFT, 0.3, 2)
+    now[0] = 0.7
+    controller.update((0.7, None, None))
+    assert controller.tracking_state == "lost"
+    feed(controller, now, LEFT, 0.73, 10, tip=(0.6, 0.5))
+    assert controller.output_position[0] > 500
+    backend.click.assert_not_called()
