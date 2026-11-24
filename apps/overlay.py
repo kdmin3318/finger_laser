@@ -10,8 +10,10 @@
   q/ESC 종료, Space 레이저 켜기/끄기, p 미리보기, g 검지 조건 켜기/끄기
   c 9점 캘리브레이션 시작(진행 중 ESC 로 취소), x 캘리브레이션 지우기
   (classic) b 배경 저장(손 빼고), s 피부색 샘플(하늘색 상자에 손바닥)
+  (--mouse) m 마우스 일시정지/재개, 검지 굽힘 좌클릭, 검지·중지 굽힘 우클릭
 실행 예: python -m apps.overlay                       (classic, 주 모니터)
         python -m apps.overlay --detector mediapipe
+        python -m apps.overlay --detector hybrid --mouse
         python -m apps.overlay --screen 1             (두 번째 모니터, 예: 프로젝터 확장 화면)
 """
 import argparse
@@ -86,6 +88,7 @@ class Tracker(threading.Thread):
         self.fps = 0.0
         self.want_preview = True
         self.error = None
+        self.interaction = (0.0, None, None)  # 현재 프레임 시각/검지/굽힘 상태(이전 좌표 재사용 금지)
 
     def run(self):
         cap = None
@@ -115,6 +118,7 @@ class Tracker(threading.Thread):
                     self.active, self.fingers = out.active, out.fingers
                     self.fps = fps
                     self.preview = preview
+                    self.interaction = (now, out.tip, getattr(out, "finger_states", None))
         except Exception as e:  # 초기화뿐 아니라 실행 중 오류도 컨트롤 창에 표시한다
             self.error = f"{type(e).__name__}: {e}"
         finally:
@@ -174,6 +178,10 @@ class Tracker(threading.Thread):
     def latest(self):
         with self.lock:
             return self.tip, self.tip_time, self.active, self.preview, self.fps
+
+    def latest_interaction(self):
+        with self.lock:
+            return self.interaction
 
 
 def map_to_screen(tip, roi, width, height, homography=None):
@@ -370,7 +378,7 @@ class LaserOverlay(QWidget):
 class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
-    def __init__(self, tracker, overlay, roi, gate=True, classic=True):
+    def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.gate, self.classic = gate, classic
@@ -382,6 +390,10 @@ class ControlWindow(QWidget):
         tracker.calib_cam_pts = info["cam"] if info else None
         self.cal = None                    # 캘리브레이션 진행 상태
         self.notice, self.notice_until = "", 0.0
+        self.mouse = None
+        if mouse_backend is not None:
+            from hybrid.mouse import MouseController
+            self.mouse = MouseController(mouse_backend, self._mouse_point)
         self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색)" if classic else ")"))
@@ -405,6 +417,8 @@ class ControlWindow(QWidget):
 
     def tick(self):
         if self.tracker.error:
+            if self.mouse is not None:
+                self.mouse.reset()
             self.status.setText(f"에러: {self.tracker.error}")
             return
         tip, tip_time, active, preview, fps = self.tracker.latest()
@@ -424,6 +438,9 @@ class ControlWindow(QWidget):
             self.euro.reset()
             self.target = None
         self.overlay.step(self.target, visible)
+        if self.mouse is not None:
+            self.mouse.update(self.tracker.latest_interaction(),
+                              allowed=self.overlay.enabled and self.cal is None)
 
         if preview is not None and self.tracker.want_preview:
             h, w = preview.shape[:2]
@@ -442,6 +459,10 @@ class ControlWindow(QWidget):
             extra = f" · {bg} · 손가락 {self.tracker.fingers}"
             if self.tracker.command_error:
                 extra += f"\n{self.tracker.command_error}"
+        if self.mouse is not None:
+            extra += " · 마우스 " + ("켜짐" if self.mouse.enabled else "일시정지") + " (m 전환)"
+            if self.mouse.error:
+                extra += f"\n마우스 오류: {self.mouse.error}"
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
         if self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
@@ -450,6 +471,12 @@ class ControlWindow(QWidget):
         notice = f"\n{self.notice}" if time.perf_counter() < self.notice_until else ""
         self.status.setText(f"카메라 {fps:.1f} fps · {hand} · 레이저 {state} · {gate}{extra}\n"
                             f"{mapping}{notice}")
+
+    def _mouse_point(self, tip):
+        geo = self.overlay.geometry()
+        point = map_to_screen(tip, self.roi, geo.width(), geo.height(), self.homography)
+        return (geo.x() + min(max(point.x(), 0), geo.width() - 1),
+                geo.y() + min(max(point.y(), 0), geo.height() - 1))
 
     # ---- 9점 캘리브레이션 ----
     def start_calibration(self):
@@ -573,12 +600,18 @@ class ControlWindow(QWidget):
                 self.video.setText("미리보기 꺼짐 (p 로 다시 켜기)")
         elif k == Qt.Key.Key_G:
             self.gate = not self.gate
+        elif k == Qt.Key.Key_M and self.mouse is not None:
+            if not e.isAutoRepeat():
+                self.mouse.set_enabled(not self.mouse.enabled)
+                self._notify("마우스 제어 " + ("재개" if self.mouse.enabled else "일시정지"))
         elif self.classic and k == Qt.Key.Key_B:
             self.tracker.commands.append("bg")
         elif self.classic and k == Qt.Key.Key_S:
             self.tracker.commands.append("skin")
 
     def closeEvent(self, e):
+        if self.mouse is not None:
+            self.mouse.reset()
         self.tracker.stop_event.set()
         self.overlay.close()
         QApplication.quit()
@@ -596,7 +629,12 @@ def main():
     ap.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION, metavar=("X0", "Y0", "X1", "Y1"),
                     help="classic 검출기가 손을 찾는 카메라 영역(얼굴을 빼면 오검출이 준다)")
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
+    ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     args = ap.parse_args()
+    if args.mouse and args.detector != "hybrid":
+        ap.error("--mouse는 --detector hybrid와 함께 사용하세요.")
+    if args.mouse and sys.platform != "win32":
+        ap.error("--mouse는 Windows에서 지원합니다.")
 
     if args.detector in ("classic", "hybrid"):
         def make_detector():
@@ -624,8 +662,12 @@ def main():
     tracker.start()
     overlay = LaserOverlay(screen)
     overlay.show()
+    mouse_backend = None
+    if args.mouse:
+        from hybrid.windows_mouse import WindowsMouseBackend
+        mouse_backend = WindowsMouseBackend()
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
-                            classic=args.detector in ("classic", "hybrid"))
+                            classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)

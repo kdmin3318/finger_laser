@@ -101,3 +101,19 @@ def test_keys_enqueue_without_taking_result_lock(key, command):
         overlay.ControlWindow.keyPressEvent(control, QKeyEvent(QEvent.Type.KeyPress, key,
                                                               Qt.KeyboardModifier.NoModifier))
     assert tracker.commands == [command]
+
+
+def test_current_interaction_drops_lost_hand_instead_of_reusing_old_tip(monkeypatch):
+    from hybrid.detector import HybridDetection
+    detector = ClassicDetector()
+    detector.detect = Mock(side_effect=[
+        HybridDetection(tip=(0.8, 0.3), fingers=1,
+                        finger_states=("extended", "bent", "bent", "bent")),
+        HybridDetection(), HybridDetection()])
+    tracker = overlay.Tracker(overlay.POINT_ROI, lambda: detector)
+    run_tracker(monkeypatch, tracker)
+    assert tracker.error is None
+    assert tracker.latest()[0] == (0.8, 0.3)  # 기존 레이저의 짧은 유예 동작은 유지한다.
+    timestamp, tip, states = tracker.latest_interaction()
+    assert timestamp > 0
+    assert tip is states is None  # 마우스에는 손실을 즉시 알린다.
