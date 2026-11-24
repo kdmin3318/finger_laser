@@ -38,6 +38,7 @@ from pointer.calib import HoldCollector, apply_homography, find_homography, grid
 from pointer.detector import ClassicDetector
 from pointer.filters import OneEuro2D
 from pointer.segment import SkinModel
+from hybrid.tracking import TrackingSample
 
 LOST_TIMEOUT = 0.15  # 손을 이 시간(s) 이상 못 찾으면 점을 서서히 끈다
 SMOOTH_TIME = 0.06   # 스프링 평활 시간(s). 작을수록 빠르게 따라오고, 클수록 부드럽다
@@ -89,6 +90,7 @@ class Tracker(threading.Thread):
         self.want_preview = True
         self.error = None
         self.interaction = (0.0, None, None)  # 현재 프레임 시각/검지/굽힘 상태(이전 좌표 재사용 금지)
+        self.tracking_sample = None
 
     def run(self):
         cap = None
@@ -119,6 +121,10 @@ class Tracker(threading.Thread):
                     self.fps = fps
                     self.preview = preview
                     self.interaction = (now, out.tip, getattr(out, "finger_states", None))
+                    self.tracking_sample = TrackingSample(*self.interaction,
+                        source=getattr(out, "source", "classic"),
+                        status=getattr(out, "tracking_state", "tracked"),
+                        metrics=getattr(out, "finger_metrics", None))
         except Exception as e:  # 초기화뿐 아니라 실행 중 오류도 컨트롤 창에 표시한다
             self.error = f"{type(e).__name__}: {e}"
         finally:
@@ -183,6 +189,12 @@ class Tracker(threading.Thread):
         with self.lock:
             return self.interaction
 
+    def latest_tracking_sample(self):
+        with self.lock:
+            if self.tracking_sample is not None and self.tracking_sample.timestamp == self.interaction[0]:
+                return self.tracking_sample
+            return TrackingSample(*self.interaction)
+
 
 def map_to_screen(tip, roi, width, height, homography=None):
     """카메라 정규화 좌표 -> 화면 픽셀.
@@ -234,13 +246,13 @@ class LaserOverlay(QWidget):
         self.dirty = None                # 직전에 그린 영역(지울 때 필요)
         self.calib_view = None           # 캘리브레이션 중이면 표적/진행 상태(dict)
 
-    def step(self, target, visible):
+    def step(self, target, visible, immediate=False):
         """렌더 타이머마다 호출. target 쪽으로 부드럽게 이동하고 페이드를 갱신한다."""
         now = time.perf_counter()
         dt = min(now - self.last_t, 0.05)
         self.last_t = now
         if target is not None:
-            if self.pos is None or self.alpha < 0.05:
+            if immediate or self.pos is None or self.alpha < 0.05:
                 self.pos = QPointF(target)  # 다시 나타날 때는 바로 그 자리에서 시작
                 self.vel = QPointF(0, 0)
                 self.trail.clear()
@@ -437,10 +449,16 @@ class ControlWindow(QWidget):
         else:
             self.euro.reset()
             self.target = None
-        self.overlay.step(self.target, visible)
         if self.mouse is not None:
-            self.mouse.update(self.tracker.latest_interaction(),
+            self.mouse.update(self.tracker.latest_tracking_sample(),
                               allowed=self.overlay.enabled and self.cal is None)
+        shared_mouse = self.mouse is not None and self.mouse.enabled and self.cal is None
+        if shared_mouse:
+            position = self.mouse.output_position
+            visible = position is not None and self.mouse.tracking_state not in ("lost", "idle")
+            geo = self.overlay.geometry()
+            self.target = QPointF(position[0] - geo.x(), position[1] - geo.y()) if visible else None
+        self.overlay.step(self.target, visible, immediate=shared_mouse)
 
         if preview is not None and self.tracker.want_preview:
             h, w = preview.shape[:2]

@@ -44,7 +44,7 @@ def frames(window, tracker, now, states, count):
 def test_qt_timer_path_moves_and_clicks_through_injected_backend(control):
     window, tracker, now = control
     frames(window, tracker, now, LEFT, 10)
-    assert window.mouse.backend.move_to.call_count == 10
+    assert window.mouse.backend.move_to.call_count == 1
     x, y = window.mouse.backend.move_to.call_args.args
     assert -1920 <= x < 0 and 0 <= y < 1080
     frames(window, tracker, now, BENT, 20)
@@ -83,3 +83,26 @@ def test_legacy_window_does_not_construct_mouse_controller(monkeypatch, tmp_path
     window.deleteLater()
     laser.deleteLater()
     app.processEvents()
+
+
+def test_laser_and_cursor_share_frozen_coordinate_and_bounded_resume(control):
+    window, tracker, now = control
+    frames(window, tracker, now, LEFT, 10)
+    anchor = window.mouse.output_position
+    positions = []
+    for states, tip, count in ((BENT, (0.91, 0.43), 20), (LEFT, (0.9, 0.3), 25)):
+        for _ in range(count):
+            now[0] += 0.016
+            tracker.tip, tracker.tip_time = tip, now[0]
+            tracker.active = states == LEFT
+            tracker.interaction = (now[0], tip, states)
+            window.tick()
+            position = window.mouse.output_position
+            assert window.overlay.pos.x() + window.overlay.x() == position[0]
+            assert window.overlay.pos.y() + window.overlay.y() == position[1]
+            if states == BENT:
+                assert position == anchor
+            positions.append(position)
+    assert window.mouse.last_click_position == anchor
+    assert window.mouse.click_counts == {"left": 1, "right": 0}
+    assert all(abs(b[0] - a[0]) <= 40 for a, b in zip(positions, positions[1:]))

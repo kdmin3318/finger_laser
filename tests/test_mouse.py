@@ -30,10 +30,10 @@ def feed(controller, now, states, start, count, tip=(0.5, 0.5)):
 def test_cursor_freezes_during_flexion_and_clicks_once(pose, button):
     controller, backend, now = setup_controller()
     feed(controller, now, pose, 0, 10)
-    assert backend.move_to.call_count == 10
+    assert backend.move_to.call_count == 1
     backend.move_to.assert_called_with(500, 400)
-    feed(controller, now, BENT, 0.3, 30, tip=(0.5, 0.7))
-    assert backend.move_to.call_count == 10
+    feed(controller, now, BENT if button == "left" else LEFT, 0.3, 30, tip=(0.5, 0.7))
+    assert backend.move_to.call_count == 1
     backend.click.assert_called_once_with(button)
 
 

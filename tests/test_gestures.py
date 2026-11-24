@@ -15,32 +15,34 @@ def feed(gesture, states, start, count):
 def test_flexion_clicks_once_until_fingers_extend_again(ready, button):
     gesture = FlexClickGesture()
     assert not any(feed(gesture, ready, 0, 10))
-    events = feed(gesture, BENT, 0.3, 40)
+    bent = BENT if button == "left" else LEFT
+    events = feed(gesture, bent, 0.3, 40)
     assert [event for event in events if event] == [button]
     feed(gesture, ready, 1.5, 10)
-    assert [event for event in feed(gesture, BENT, 1.8, 10) if event] == [button]
+    assert [event for event in feed(gesture, bent, 1.8, 10) if event] == [button]
 
 
-def test_right_click_does_not_turn_into_left_when_index_bends_first():
+def test_right_preparation_cancels_if_index_bends():
     gesture = FlexClickGesture()
     feed(gesture, RIGHT, 0, 10)
     partial = ("bent", "extended", "bent", "bent")
     assert not any(feed(gesture, partial, 0.3, 3))
-    assert [event for event in feed(gesture, BENT, 0.39, 10) if event] == ["right"]
+    assert not any(feed(gesture, BENT, 0.39, 10))
+    assert gesture.phase == "cancelled"
 
 
-def test_right_click_also_allows_middle_to_bend_first():
+def test_right_click_requires_index_to_remain_extended():
     gesture = FlexClickGesture()
     feed(gesture, RIGHT, 0, 10)
-    assert not any(feed(gesture, LEFT, 0.3, 3))
-    assert [event for event in feed(gesture, BENT, 0.39, 10) if event] == ["right"]
+    assert [event for event in feed(gesture, LEFT, 0.3, 10) if event] == ["right"]
+    assert gesture.frozen
 
 
-def test_sustained_index_only_pose_switches_preparation_to_left():
+def test_right_click_cannot_turn_into_left_without_release():
     gesture = FlexClickGesture()
     feed(gesture, RIGHT, 0, 10)
-    feed(gesture, LEFT, 0.3, 10)
-    assert [event for event in feed(gesture, BENT, 0.6, 10) if event] == ["left"]
+    assert "right" in feed(gesture, LEFT, 0.3, 10)
+    assert not any(feed(gesture, BENT, 0.6, 10))
 
 
 def test_closed_start_or_brief_preparation_does_not_click():
