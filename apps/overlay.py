@@ -73,6 +73,7 @@ class Tracker(threading.Thread):
         self.make_detector = make_detector
         self.detector = None
         self.commands = []       # UI 스레드 -> 추적 스레드 요청("bg", "skin")
+        self.command_error = None
         self.bg_capturing = False
         self.active = False
         self.fingers = 0
@@ -87,15 +88,12 @@ class Tracker(threading.Thread):
         self.error = None
 
     def run(self):
+        cap = None
         try:
             cap = open_camera()
             self.detector = self.make_detector()
-        except Exception as e:  # 컨트롤 창에 에러를 띄우기 위해 보관
-            self.error = str(e)
-            return
-        prev = time.perf_counter()
-        classic = isinstance(self.detector, ClassicDetector)
-        try:
+            prev = time.perf_counter()
+            classic = isinstance(self.detector, ClassicDetector)
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if not ok:
@@ -117,10 +115,13 @@ class Tracker(threading.Thread):
                     self.active, self.fingers = out.active, out.fingers
                     self.fps = fps
                     self.preview = preview
+        except Exception as e:  # 초기화뿐 아니라 실행 중 오류도 컨트롤 창에 표시한다
+            self.error = f"{type(e).__name__}: {e}"
         finally:
             if hasattr(self.detector, "close"):
                 self.detector.close()
-            cap.release()
+            if cap is not None:
+                cap.release()
 
     def _handle_commands(self, frame):
         det = self.detector
@@ -131,7 +132,15 @@ class Tracker(threading.Thread):
                 self.bg_capturing = True
             elif cmd == "skin":
                 det.sample_skin(frame, SAMPLE_BOX)
-                det.skin.save(SKIN_PATH)
+                try:
+                    # debug_view는 시작할 때 data를 만든다. overlay도 첫 저장을 보장한다.
+                    SKIN_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    det.skin.save(SKIN_PATH)
+                except OSError as e:
+                    # 디스크 저장 실패가 카메라 스레드를 종료시키면 안 된다.
+                    self.command_error = f"피부색은 적용했지만 저장하지 못했습니다: {e}"
+                else:
+                    self.command_error = None
         if self.bg_capturing and det.add_background(frame):
             self.bg_capturing = False
 
@@ -429,6 +438,8 @@ class ControlWindow(QWidget):
             bg = ("배경 저장 중..." if self.tracker.bg_capturing
                   else "배경 있음" if det is not None and det.bg.ready else "배경 없음(b)")
             extra = f" · {bg} · 손가락 {self.tracker.fingers}"
+            if self.tracker.command_error:
+                extra += f"\n{self.tracker.command_error}"
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
         if self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
