@@ -30,3 +30,9 @@ class StablePointerHistory:
         if any(math.dist(latest, p) > self.tolerance for _, p in self.records):
             return None
         return latest
+
+    def latest(self, timestamp):
+        """고정 진입에는 마지막 표시 좌표를 쓴다. 이동 중 흔들림 때문에 진입을 막지 않는다."""
+        if self.records and 0 <= timestamp - self.records[-1][0] <= self.max_age:
+            return self.records[-1][1]
+        return None

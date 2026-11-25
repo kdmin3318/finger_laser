@@ -17,6 +17,8 @@ def test_fast_motion_is_not_used_as_stable_lock_coordinate():
     for i in range(5):
         history.append(i * 0.03, (500 + i * 30, 400))
     assert history.anchor(0.15) is None
+    assert history.latest(0.15) == (620, 400)
+    assert history.latest(0.5) is None
     for i in range(5, 15):
         history.append(i * 0.03, (620, 400))
     assert history.anchor(0.45) == (620, 400)

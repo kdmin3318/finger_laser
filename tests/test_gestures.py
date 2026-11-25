@@ -53,7 +53,7 @@ def test_middle_transition_starts_lock_but_requires_confirmed_both():
     assert gesture.ready and gesture.state == GestureState.LOCKED
 
 
-def test_unstable_position_prevents_lock():
+def test_missing_cursor_position_prevents_lock():
     gesture = LockClickGesture()
     feed(gesture, LEFT, 0, 10)
     assert gesture.update(RIGHT, 0.3, can_lock=False) is None

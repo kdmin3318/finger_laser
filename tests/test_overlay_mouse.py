@@ -53,6 +53,26 @@ def test_qt_timer_path_moves_and_clicks_through_injected_backend(control):
     assert "마우스 켜짐" in window.status.text()
 
 
+def test_qt_moving_pointer_can_enter_locked_mode_and_click_when_index_is_bent(control):
+    window, tracker, now = control
+    for i in range(10):
+        now[0] += 0.03
+        tip = (0.75 + i * 0.01, 0.3)
+        tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
+        tracker.interaction = (now[0], tip, LEFT)
+        window.tick()
+    anchor = window.mouse.output_position
+    frames(window, tracker, now, RIGHT, 1)
+    assert "LOCKING" in window.status.text()
+    assert window.mouse.output_position == anchor
+    frames(window, tracker, now, RIGHT, 9)
+    assert "LOCKED" in window.status.text() and window.mouse.gesture.ready
+    frames(window, tracker, now, LEFT_CLICK, 15)
+    window.mouse.backend.click.assert_called_once_with("left")
+    assert window.mouse.last_click_position == anchor
+    assert (window.overlay.pos.x() + window.overlay.x(), window.overlay.pos.y() + window.overlay.y()) == anchor
+
+
 @pytest.mark.parametrize("interrupt", ["calibration", "laser", "mouse", "worker_error"])
 def test_qt_control_interruptions_cancel_prepared_click(control, interrupt):
     window, tracker, now = control

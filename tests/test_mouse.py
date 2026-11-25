@@ -196,6 +196,35 @@ def test_locked_os_cursor_is_kept_at_anchor_before_right_click_dispatch():
     assert os_position[0] == (500, 400)
 
 
+def test_middle_raise_after_cursor_motion_still_locks_and_bent_index_clicks():
+    controller, backend, now = setup_controller()
+    for i in range(10):
+        feed(controller, now, LEFT, i * 0.03, 1, tip=(0.5 + i * 0.012, 0.5))
+    before_raise = controller.output_position
+    assert controller.history.anchor(0.3) is None  # 이전 12px 안정성 게이트를 통과하지 못하는 이동.
+    feed(controller, now, ("extended", "transition", "bent", "bent"), 0.3, 1, tip=(0.9, 0.9))
+    assert controller.output_position == before_raise
+    feed(controller, now, RIGHT, 0.33, 10, tip=(0.9, 0.9))
+    assert controller.gesture.holding and controller.gesture.ready
+    feed(controller, now, LEFT_CLICK, 0.63, 15, tip=(0.8, 0.8))
+    backend.click.assert_called_once_with("left")
+    assert controller.last_click_position == before_raise
+
+
+def test_lock_entry_does_not_require_three_prior_move_frames_at_low_camera_fps():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 1)
+    feed(controller, now, LEFT, 0.15, 1)
+    for t in (0.3, 0.45, 0.6):
+        now[0] = t
+        controller.update((t, (0.8, 0.8), RIGHT))
+    assert controller.gesture.ready and controller.click_anchor == (500, 400)
+    for t in (0.75, 0.9, 1.05):
+        now[0] = t
+        controller.update((t, (0.9, 0.9), LEFT_CLICK))
+    backend.click.assert_called_once_with("left")
+
+
 @pytest.mark.parametrize("button,flags", [("left", (2, 4)), ("right", (8, 16))])
 def test_native_click_uses_down_up_events_and_pointer_sized_struct(button, flags):
     events = click_inputs(button)

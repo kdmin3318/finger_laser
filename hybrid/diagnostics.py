@@ -60,7 +60,7 @@ def format_debug(info, mouse=None):
                  f"state={mouse.gesture.state.name} ready={mouse.gesture.ready} "
                  f"fingers={mouse.finger_states} "
                  f"gesture_pose={mouse.gesture.effective_states} pose_rule={mouse.gesture.pose_rule} "
-                 f"anchor={mouse.click_anchor} sample_age_ms={mouse.sample_age_ms} "
+                 f"anchor={mouse.click_anchor} anchor_kind={mouse.lock_anchor_kind} sample_age_ms={mouse.sample_age_ms} "
                  f"input_reject={mouse.rejection_reason} "
                  f"xy={mouse.output_position} L/R={mouse.click_counts['left']}/{mouse.click_counts['right']} "
                  f"last_click={mouse.last_click_position}")

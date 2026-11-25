@@ -30,6 +30,7 @@ class MouseController:
         self.last_valid_time = None
         self.sample_age_ms = None
         self.finger_states = None
+        self.lock_anchor_kind = None
         self.can_coast = self.sample_moving = False
         self.tracking_state, self.rejection_reason = "idle", None
 
@@ -49,7 +50,7 @@ class MouseController:
             return "검지와 중지를 모두 펴서 고정 확정"
         if self.gesture.holding:
             return "검지만 접기: 좌클릭 / 중지만 접기: 우클릭" if self.gesture.ready else "검지와 중지를 모두 펴서 클릭 준비"
-        return "중지를 추가로 펴서 고정" if self.history.anchor(self.last_sample) is not None else "검지만 펴고 잠깐 멈춰 고정 준비"
+        return "중지를 추가로 펴서 고정" if self.history.latest(self.last_sample) is not None else "검지만 펴서 이동한 뒤 중지를 추가로 펴세요"
 
     def update(self, sample, allowed=True):
         if not self.enabled or not allowed:
@@ -81,7 +82,8 @@ class MouseController:
             self.finger_states = sample.states
             self.rejection_reason = None
             self.sample_moving = False
-            anchor = self.history.anchor(sample.timestamp)
+            stable_anchor = self.history.anchor(sample.timestamp)
+            anchor = stable_anchor or self.history.latest(sample.timestamp)
             middle_observed = sample.metrics is None or sample.metrics[1] is not None
             if not middle_observed and self.gesture.state == GestureState.LOCK_PENDING:
                 # 검지는 보이지만 중지만 잘린 경우, 미확정 고정에 갇히지 않는다.
@@ -91,11 +93,13 @@ class MouseController:
                                         can_lock=anchor is not None and middle_observed, metrics=sample.metrics)
             if event == "lock":
                 self.click_anchor = anchor
+                self.lock_anchor_kind = "stable_display" if stable_anchor is not None else "latest_display"
                 self.motion.stop(now, anchor)
                 self.history.clear()
             if not self.gesture.holding and self.click_anchor is not None:
                 self.motion.stop(now, self.click_anchor)
                 self.click_anchor = None
+                self.lock_anchor_kind = None
                 self.history.clear()
             if self.gesture.holding:
                 self.tracking_state = "locked"
@@ -150,6 +154,7 @@ class MouseController:
         if self.click_anchor is not None:
             self.motion.stop(now, self.click_anchor)
             self.click_anchor = None
+            self.lock_anchor_kind = None
         if fresh_tip and sample.status == "fallback" and sample.source == "classic" and self.can_coast:
             self.last_valid_time = now
         recent = self.last_valid_time is not None and now - self.last_valid_time <= TRACKING_GRACE

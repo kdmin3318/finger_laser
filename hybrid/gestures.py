@@ -2,7 +2,7 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v2"
+GESTURE_POLICY = "two_finger_lock_v3"
 
 
 class GestureState(Enum):
@@ -45,6 +45,8 @@ class LockClickGesture:
     def phase(self):
         if self.state == GestureState.MOVE:
             return "MOVE"
+        if self.state == GestureState.LOCK_PENDING:
+            return "LOCKING"
         if self.state in (GestureState.UNLOCK, GestureState.UNLOCK_PENDING):
             return "UNLOCK"
         if self.state == GestureState.LEFT_CLICK:

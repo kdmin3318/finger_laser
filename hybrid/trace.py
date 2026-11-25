@@ -57,6 +57,7 @@ def mouse_snapshot(mouse):
                 gesture_pose=mouse.gesture.effective_states, pose_rule=mouse.gesture.pose_rule,
                 recovering=mouse.motion.recovering,
                 screen=mouse.output_position, anchor=mouse.click_anchor,
+                lock_anchor_kind=mouse.lock_anchor_kind,
                 counts=dict(mouse.click_counts), clicked_at=mouse.last_click_position,
                 rejection=mouse.rejection_reason,
                 sample_age_ms=mouse.sample_age_ms,
