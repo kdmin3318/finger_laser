@@ -14,7 +14,7 @@ SAMPLE_BOX = (0.72, 0.4, 0.9, 0.62)       # 손바닥을 대는 상자(정규화
 POINT_ROI = (0.66, 0.12, 0.94, 0.47)      # 화면 전체에 대응시키는 영역. 세션에서 검지 끝이 움직인 범위 기준
 
 
-def open_camera(index=0, width=1280, height=720):
+def open_camera(index=0, width=1280, height=720, fps=None, mjpeg=False):
     # 이 노트북에서는 MSMF 가 DirectShow 보다 빨랐다(0.5s vs 1.1s). 실패하면 DirectShow 로.
     for name, backend in (("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW)):
         print(f"웹캠 여는 중... ({name})", flush=True)
@@ -24,10 +24,16 @@ def open_camera(index=0, width=1280, height=720):
         cap.release()
     else:
         raise RuntimeError(f"웹캠 {index}번을 열 수 없습니다. 다른 앱이 카메라를 쓰고 있는지 확인하세요.")
+    if mjpeg:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    if fps is not None:
+        cap.set(cv2.CAP_PROP_FPS, fps)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     print(f"웹캠 열림: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
-          f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}", flush=True)
+          f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}"
+          + (f" · 요청 {fps:g}fps / 장치 보고 {cap.get(cv2.CAP_PROP_FPS):g}fps" if fps is not None else ""), flush=True)
     return cap
 
 

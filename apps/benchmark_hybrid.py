@@ -43,13 +43,23 @@ def main():
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION)
     parser.add_argument("--preview", action="store_true", help="미리보기 영상 생성 시간 포함 (OS 입력 없음)")
+    parser.add_argument("--minimal-preview", action="store_true", help="손끝/관절 표시만 그리는 전체 화면 카메라용 미리보기")
+    parser.add_argument("--width", type=int, help="입력 이미지를 지정 폭으로 축소해 해상도별 처리량 비교")
+    parser.add_argument("--opencv-threads", type=int, help="비교할 OpenCV 스레드 수")
     parser.add_argument("--output", type=Path, help="측정 결과 JSON 경로 (예: data/perf_after.json)")
     args = parser.parse_args()
     if args.frames <= 0 or args.warmup < 0:
         parser.error("--frames는 양수, --warmup은 0 이상이어야 합니다.")
+    if any(value is not None and value <= 0 for value in (args.width, args.opencv_threads)):
+        parser.error("--width와 --opencv-threads는 양수여야 합니다.")
+    if args.opencv_threads is not None:
+        cv2.setNumThreads(args.opencv_threads)
     frame = cv2.imdecode(np.frombuffer(args.image.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
     if frame is None:
         parser.error("이미지 파일을 읽을 수 없습니다.")
+    if args.width is not None:
+        h, w = frame.shape[:2]
+        frame = cv2.resize(frame, (args.width, round(h * args.width / w)))
     detector = HybridDetector(region=tuple(args.region))
     try:
         preview = None
@@ -57,8 +67,9 @@ def main():
             from apps.overlay import Tracker
             tracker = Tracker(POINT_ROI, lambda: detector)
             tracker.detector = detector
-            preview = lambda image, out: tracker._draw_preview(image, out, True)
+            preview = lambda image, out: tracker._draw_preview(image, out, not args.minimal_preview)
         result = benchmark(detector, frame, args.frames, args.warmup, preview)
+        result.update(opencv_threads=cv2.getNumThreads(), minimal_preview=args.minimal_preview)
     finally:
         detector.close()
     rendered = json.dumps(result, indent=2)
