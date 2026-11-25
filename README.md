@@ -63,6 +63,7 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 - `--screen 1`: 두 번째 모니터(프로젝터 확장 화면)에 띄우기
 - `--camera-background` / `--no-camera-background`: 전체 화면 카메라 켜기/끄기. 마우스 기본은 켜짐
 - `--camera-width`, `--camera-height`, `--camera-fps`: 요청 촬영 설정. 마우스 기본 `960×540`, `30fps`; 실제 설정은 장치 보고값 확인
+- `--no-camera-mjpeg`: MJPG를 강제하지 않고 장치 기본 형식을 사용. 검은 영상/장치 호환성 점검용
 - `--roi X0 Y0 X1 Y1`: `--no-camera-background`에서 화면에 대응시킬 영역. 마우스 작업 영역 기본은 `0.08 0.08 0.92 0.75`, 레이저 기본은 `0.66 0.12 0.94 0.47`
 - `--region X0 Y0 X1 Y1`: 손을 찾는 카메라 영역(회색 사각형). 얼굴이 빠지게 잡을수록 오검출이 준다
 - `--no-gate`: 검지 하나 조건 없이 손끝이 보이면 항상 표시
@@ -89,6 +90,18 @@ python -m apps.overlay --detector hybrid --mouse --debug-tracking
 적용하지 않으며 영상과 관측을 하나의 묶음으로 읽는다. 이 모드에서는 이동 평활 지연을 추가하지 않는다.
 클릭 고정 중에는 기존처럼 저장 좌표를 유지하고, 해제/손실 뒤 복귀 때만 이동량을 제한한다.
 상단 상태 표시에서 FPS·모드·클릭 횟수를 확인하며 `q` 종료, `m` 마우스 전환, `p` 보조 제어창을 쓴다.
+첫 정상 영상을 확인하기 전에는 작은 준비 창만 띄운다. 촬영 오류·읽기 실패·검은 영상이 들어오면
+전체 화면을 숨기고 제어창에 원인을 표시한다. 전체 화면 모드의 카메라와 레이저는 같은 창에서
+그리므로 영상 위에 별도의 투명 전체 화면 창을 겹치지 않는다.
+
+영상이 검거나 새 촬영 설정이 맞지 않으면 기존 앱을 종료한 뒤 기본 형식으로 시작할 수 있다.
+
+```powershell
+.\.venv\Scripts\python.exe -m apps.overlay --detector hybrid --mouse --camera-width 640 --camera-height 480 --camera-fps 30 --no-camera-mjpeg --debug-tracking
+```
+
+카메라 열기 성공만으로 촬영 모드를 승인하지 않고 실제 프레임 읽기를 확인한다. 실패하면 같은
+백엔드의 640×480 기본 형식, 1280×720 기본 형식과 다른 Windows 백엔드를 차례로 시도한다.
 
 슬라이드 위 투명 레이저와 이전 작업 영역 매핑은 다음처럼 선택한다.
 
