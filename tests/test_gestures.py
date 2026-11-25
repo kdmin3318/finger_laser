@@ -126,3 +126,23 @@ def test_brief_both_bend_requires_new_preparation_without_unlock_or_click():
     feed(gesture, BENT, 0.6, 2)
     assert not any(feed(gesture, LEFT_CLICK, 0.66, 20))
     assert gesture.holding and not gesture.ready
+
+
+@pytest.mark.parametrize("finger,pose,button", [(0, LEFT_CLICK, "left"), (1, LEFT, "right")])
+def test_single_target_transition_noise_does_not_restart_click_confirmation_forever(finger, pose, button):
+    gesture = locked_gesture()
+    noisy = list(pose)
+    noisy[finger] = "transition"
+    events = []
+    for i in range(24):
+        events.append(gesture.update(tuple(noisy) if i % 3 == 2 else pose, 0.6 + i * 0.03))
+    assert [e for e in events if e] == [button]
+    assert gesture.holding and not gesture.ready
+
+
+def test_long_target_uncertainty_cannot_complete_old_click_candidate():
+    gesture = locked_gesture()
+    feed(gesture, LEFT_CLICK, 0.6, 3)
+    assert not any(feed(gesture, ("transition", "extended", "bent", "bent"), 0.69, 5))
+    assert not any(feed(gesture, LEFT_CLICK, 0.84, 5))
+    assert "left" in feed(gesture, LEFT_CLICK, 0.99, 8)

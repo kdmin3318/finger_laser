@@ -21,6 +21,16 @@ class TrackingSample:
     rejection: str | None = None
     timings: tuple = ()
 
+    @property
+    def pointer_tip(self):
+        """검증된 손에서는 실제 검지 랜드마크를 커서 기준으로 삼는다."""
+        raw = self.raw_mediapipe
+        if (self.status == "tracked" and self.source in ("mediapipe", "fused")
+                and raw is not None and len(raw) == 2
+                and all(math.isfinite(v) and 0 <= v <= 1 for v in raw)):
+            return raw
+        return self.tip
+
 
 def finger_metrics(points, aspect=1.0):
     """검지부터 소지까지 (PIP 각도, 손목 기준 길이 비율)을 반환한다.
@@ -54,13 +64,43 @@ def finger_states(points, aspect=1.0):
             states.append("transition")
             continue
         angle, ratio = measurement
-        if angle >= 150 and ratio >= 1.1:
+        if angle >= 145 and ratio >= 1.06:
             states.append("extended")
         elif angle <= 115 or ratio <= 1.02:
             states.append("bent")
         else:
             states.append("transition")
     return tuple(states)
+
+
+class FingerPoseTracker:
+    """검지와 중지에 같은 진입/유지 기준을 적용해 경계값 흔들림을 줄인다."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.previous = ("transition",) * 4
+
+    def update(self, measurements):
+        states = []
+        for previous, measurement in zip(self.previous, measurements):
+            if measurement is None or not all(math.isfinite(v) for v in measurement):
+                states.append("transition")
+                continue
+            angle, ratio = measurement
+            if angle >= 145 and ratio >= 1.06:
+                state = "extended"
+            elif angle <= 115 or ratio <= 1.02:
+                state = "bent"
+            elif previous == "extended" and angle >= 135 and ratio >= 1.04:
+                state = "extended"
+            elif previous == "bent" and (angle <= 125 or ratio <= 1.04):
+                state = "bent"
+            else:
+                state = "transition"
+            states.append(state)
+        self.previous = tuple(states)
+        return self.previous
 
 
 class IndexTracker:

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from hybrid.tracking import TRACKING_GRACE, IndexTracker, finger_metrics, finger_states
+from hybrid.tracking import TRACKING_GRACE, FingerPoseTracker, IndexTracker, finger_metrics
 from hybrid.coordinates import normalized_point
 from pointer.detector import ClassicDetector, Detection
 
@@ -39,6 +39,7 @@ class HybridDetector(ClassicDetector):
         self.landmark_detector = landmark_detector
         self.clock = clock or time.perf_counter
         self.index_tracker = IndexTracker()
+        self.pose_tracker = FingerPoseTracker()
         self.last_landmark_time = None
         self.last_observed_time = None
         self.last_tip = self.classic_anchor = None
@@ -64,6 +65,7 @@ class HybridDetector(ClassicDetector):
         return out
 
     def _missing(self, out, classic, now):
+        self.pose_tracker.reset()
         out.tracking_state = "lost"
         if self.last_observed_time is not None and now - self.last_observed_time <= self.coast_time:
             out.tracking_state = "coasting"
@@ -112,8 +114,11 @@ class HybridDetector(ClassicDetector):
         out.landmarks = snapshot
         out.tip = (x, y)
         h, w = frame.shape[:2]
-        out.finger_states = finger_states(snapshot, aspect=w / h)
         out.finger_metrics = finger_metrics(snapshot, aspect=w / h)
+        # 화면 밖으로 나간 중지는 클릭용으로 유효한 굽힘 관측이 아니다.
+        if not normalized_point(snapshot[12][:2]):
+            out.finger_metrics = (out.finger_metrics[0], None, *out.finger_metrics[2:])
+        out.finger_states = self.pose_tracker.update(out.finger_metrics)
         out.finger_vectors = tuple(tuple((snapshot[tip][axis] - snapshot[base][axis])
                                         * (w / h if axis != 1 else 1)
                                         for axis in range(3)) for tip, base in ((8, 5), (12, 9)))

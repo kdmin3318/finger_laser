@@ -285,3 +285,44 @@ def test_two_hundred_ms_landmark_gap_holds_index_without_inventing_finger_states
     assert held.finger_states is None and held.rejection == "missing_landmarks"
     now[0] += 0.1
     assert detector.detect(frame).tracking_state == "lost"
+
+
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_real_landmark_metrics_allow_middle_lock_and_click_with_pose_jitter(monkeypatch, button):
+    import math
+    from hybrid.tracking import TrackingSample
+    from tests.test_mouse import setup_controller
+    controller, backend, now = setup_controller()
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection())
+    mp = Mock()
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((720, 1280, 3), np.uint8)
+
+    def publish(index_angle, middle_angle):
+        points = landmarks((0.45, 0.25))
+        points[0] = SimpleNamespace(x=0.5, y=0.9, z=0)
+        for mcp, pip, tip, x, angle in ((5, 6, 8, 0.45, index_angle), (9, 10, 12, 0.55, middle_angle)):
+            points[mcp] = SimpleNamespace(x=x, y=0.65, z=0)
+            points[pip] = SimpleNamespace(x=x, y=0.45, z=0)
+            theta = math.radians(angle)
+            points[tip] = SimpleNamespace(x=x + 0.2 * math.sin(theta) / (1280 / 720),
+                                         y=0.45 + 0.2 * math.cos(theta), z=0)
+        mp.landmarks = points
+        mp.detect.return_value = Detection(tip=(points[8].x, points[8].y), fingers=1)
+        out = detector.detect(frame)
+        controller.update(TrackingSample(now[0], out.tip, out.finger_states, out.source,
+                                        out.tracking_state, metrics=out.finger_metrics))
+        now[0] += 0.03
+        return out
+
+    for _ in range(10):
+        publish(180, 60)
+    anchor = controller.output_position
+    for i in range(10):
+        out = publish(180, 146 if i % 2 == 0 else 139)
+        assert out.finger_states[1] == "extended"
+    assert controller.gesture.ready and controller.click_anchor == anchor
+    for i in range(20):
+        publish(110 if i % 3 == 0 else 120, 139) if button == "left" else publish(180, 110 if i % 3 == 0 else 120)
+    backend.click.assert_called_once_with(button)
+    assert controller.last_click_position == anchor

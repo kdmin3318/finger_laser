@@ -25,8 +25,9 @@ class LockClickGesture:
     def reset(self):
         self.state = GestureState.MOVE
         self.last_time = self.move_since = self.both_since = None
-        self.pending_since = None
+        self.pending_since = self.last_certain = None
         self.pending_frames = 0
+        self.target_uncertain = False
         self.ready = False
 
     @property
@@ -52,10 +53,16 @@ class LockClickGesture:
         elif self.holding:
             self.state = GestureState.LOCKED
         self.ready = False
-        self.move_since = self.both_since = self.pending_since = None
+        self.move_since = self.both_since = self.pending_since = self.last_certain = None
         self.pending_frames = 0
+        self.target_uncertain = False
 
     def _pending(self, state, timestamp, duration):
+        if (self.target_uncertain and self.state == state and self.last_certain is not None
+                and timestamp - self.last_certain > 0.09):
+            self.pending_since, self.pending_frames = timestamp, 0
+        self.target_uncertain = False
+        self.last_certain = timestamp
         if self.state != state:
             self.state, self.pending_since, self.pending_frames = state, timestamp, 1
             return False
@@ -131,6 +138,12 @@ class LockClickGesture:
             return None
         self.both_since = None
         if "transition" in (index, middle):
+            target_only = ((self.state == GestureState.LEFT_PENDING and (index, middle) == ("transition", "extended"))
+                           or (self.state == GestureState.RIGHT_PENDING and (index, middle) == ("extended", "transition")))
+            if target_only and self.last_certain is not None and timestamp - self.last_certain <= 0.09:
+                # 잠깐 모호해진 접는 손가락은 후보를 유지하되 클릭/확인 표본은 추가하지 않는다.
+                self.target_uncertain = True
+                return None
             # 다른 손가락도 접히기 시작하면 단일 클릭 후보를 취소한다.
             single = ((index, middle) == ("transition", "extended")
                       and self.state != GestureState.RIGHT_PENDING
