@@ -25,6 +25,8 @@ class PinchFrame:
     palm: tuple | None           # 아래 세 필드는 같은 프레임의 처리 해상도 좌표
     pointing_tip: tuple | None   # 기존 '검지 하나' 판정일 때만
     pair: tuple | None
+    fingers: int = 0             # 아래 둘은 판서(주먹 지우기)용
+    tip: tuple | None = None     # 손가락 수와 상관없는 윤곽 맨 끝
 
 
 class PinchGesture:
