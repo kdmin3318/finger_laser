@@ -209,6 +209,9 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
     press(window, Qt.Key.Key_F1)
     assert window.preview_alignment and window.mouse.motion.direct
     press(window, Qt.Key.Key_F2)
+    assert not window.preview_alignment and window.mouse.motion.direct
+    press(window, Qt.Key.Key_F2)
+    assert window.preview_alignment and window.overlay.hand_cutout is None
     press(window, Qt.Key.Key_F2)
     assert not window.preview_alignment and window.mouse.motion.direct
     publish(LEFT)
@@ -442,7 +445,8 @@ def test_desktop_cutout_follows_cursor_and_lock_anchor_without_covering_ui(embed
 
 @pytest.mark.parametrize("mode", ["fingertip", "desktop"])
 @pytest.mark.parametrize("button", ["left", "right"])
-def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_control, mode, button):
+@pytest.mark.parametrize("dropout", [False, True])
+def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_control, mode, button, dropout):
     import time
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
@@ -459,6 +463,13 @@ def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_co
         publish(RIGHT)
     assert window.mouse.gesture.ready
     anchor = window.mouse.click_anchor
+    if dropout:
+        now[0] += .04
+        tracker.interaction = (now[0], None, None)
+        tracker.tracking_sample = TrackingSample(*tracker.interaction, source="held", status="coasting")
+        window.tick()
+        window.mouse.backend.click.assert_not_called()
+        assert window.mouse.gesture.ready_recovery_until is not None
     pose = LEFT_CLICK if button == "left" else LEFT
     publish(pose)
     window.mouse.backend.click.assert_called_once_with(button)
@@ -467,3 +478,23 @@ def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_co
     for _ in range(20):
         publish(pose)
     window.mouse.backend.click.assert_called_once_with(button)
+
+
+def test_global_f2_exit_restores_preview_and_releases_hotkey(embedded_control):
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    hotkey = Mock()
+    hotkey.set_enabled.return_value = True
+    hotkey.matches.return_value = True
+    window.desktop_exit_hotkey = hotkey
+    press(window, Qt.Key.Key_F2)
+    assert not window.preview_alignment
+    hotkey.set_enabled.assert_called_with(True)
+    window.showMinimized()
+    QApplication.instance().processEvents()
+    assert window.nativeEvent(b"windows_generic_MSG", 123) == (True, 0)
+    assert window.preview_alignment and not tracker.want_hand
+    assert window.isVisible() and not window.isMinimized()
+    assert window.overlay.hand_cutout is None and window.mouse.click_anchor is None
+    hotkey.set_enabled.assert_called_with(False)
+    window.desktop_exit_hotkey = None

@@ -517,6 +517,7 @@ class ControlWindow(QWidget):
         self.preview_alignment = (camera_background is not None if preview_alignment is None else preview_alignment)
         tracker.want_hand = mouse_backend is not None and not self.preview_alignment
         self._calibration_restore_alignment = False
+        self.desktop_exit_hotkey = None
         self._background_ready = False
         self._camera_wait_started = time.perf_counter()
         self.gate, self.classic = gate, classic
@@ -555,7 +556,7 @@ class ControlWindow(QWidget):
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색" if classic else "")
                             + (", m 마우스" if mouse_backend is not None else "")
-                            + (", F1 손끝 일치, F2 바탕화면" if camera_background is not None else "")
+                            + (", F1 손끝 일치, F2 바탕화면 전환" if camera_background is not None else "")
                             + (", F3 고정 해제" if mouse_backend is not None else "") + ")")
         # 기존 미리보기/상태 창을 유지하고 같은 미리보기 안에 포인터를 그린다.
         self.video = camera_background if camera_background is not None else QLabel("카메라 준비 중...")
@@ -581,6 +582,22 @@ class ControlWindow(QWidget):
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.timer.start(16)  # 약 60Hz로 레이저를 다시 그린다
+        if mouse_backend is not None and camera_background is not None and QGuiApplication.platformName() == "windows":
+            from hybrid.windows_hotkeys import DesktopExitHotkey
+            self.desktop_exit_hotkey = DesktopExitHotkey(self.winId())
+            self._sync_desktop_exit_hotkey()
+
+    def _sync_desktop_exit_hotkey(self):
+        if self.desktop_exit_hotkey is not None:
+            if not self.desktop_exit_hotkey.set_enabled(not self.preview_alignment):
+                self._notify("F2 전역키 등록/해제 실패: 컨트롤 창을 선택하고 F1로 바탕화면 모드를 해제하세요.")
+
+    def nativeEvent(self, event_type, message):
+        hotkey = getattr(self, "desktop_exit_hotkey", None)
+        if hotkey is not None and hotkey.matches(message):
+            self._set_preview_alignment(True)
+            return True, 0
+        return super().nativeEvent(event_type, message)
 
     def tick(self):
         self._sync_display_context()
@@ -716,7 +733,7 @@ class ControlWindow(QWidget):
         else:
             mapping = "캘리브레이션 없음(c): 노란 사각형 안에서 움직이면 화면 전체에 대응"
         if self.mouse is not None and not self.preview_alignment:
-            mapping += " · 바탕화면(F2) · F1: 손끝 일치 · F3: 고정 해제"
+            mapping += " · 바탕화면 · F2: 바탕화면 해제 · F1: 손끝 일치 · F3: 고정 해제"
         notice = f"\n{self.notice}" if time.perf_counter() < self.notice_until else ""
         camera_info = self.tracker.camera_info
         camera_text = (f" · 장치 보고 {camera_info['reported_fps']:g}fps" if camera_info else "")
@@ -812,6 +829,7 @@ class ControlWindow(QWidget):
         if self.camera_background is None or self.preview_alignment == enabled:
             return
         self.preview_alignment = enabled
+        self._sync_desktop_exit_hotkey()
         self.tracker.want_hand = not enabled
         if not enabled and tuple(self.roi) == (0, 0, 1, 1):
             self.roi = DEFAULT_MOUSE_ROI
@@ -831,6 +849,10 @@ class ControlWindow(QWidget):
         if enabled:
             self.tracker.want_preview = True
             self.video.show()
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
         if self.trace is not None:
             self.trace.write(dict(event="mapping_mode_changed", preview_alignment=enabled))
 
@@ -956,7 +978,7 @@ class ControlWindow(QWidget):
             self.start_calibration()
         elif k in (Qt.Key.Key_F1, Qt.Key.Key_F2) and self.cal is None and self.camera_background is not None:
             if not e.isAutoRepeat():
-                self._set_preview_alignment(k == Qt.Key.Key_F1)
+                self._set_preview_alignment(True if k == Qt.Key.Key_F1 else not self.preview_alignment)
         elif k == Qt.Key.Key_F3 and self.cal is None and self.mouse is not None:
             if not e.isAutoRepeat():
                 self.mouse.release_lock()
@@ -987,6 +1009,8 @@ class ControlWindow(QWidget):
             self.tracker.commands.append("skin")
 
     def closeEvent(self, e):
+        if self.desktop_exit_hotkey is not None:
+            self.desktop_exit_hotkey.set_enabled(False)
         self.timer.stop()
         if self.trace is not None:
             self.trace.close()
