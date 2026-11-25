@@ -77,7 +77,7 @@ def replay(path):
             camera_samples.add(sample.timestamp)
             controller.update(sample, allowed=row["allowed"])
             sources[sample.source] += 1
-            projection = map_mouse_point(sample.tip, **mapping[0]) if sample.tip is not None else None
+            projection = map_mouse_point(sample.pointer_tip, **mapping[0]) if sample.pointer_tip is not None else None
             if projection is not None and not projection.valid:
                 rejections[projection.reason] += 1
     return dict(session=session, frames=frames, camera_samples=len(camera_samples),

@@ -58,6 +58,7 @@ def format_debug(info, mouse=None):
     if mouse is not None:
         text += (f" motion={mouse.tracking_state} click={mouse.gesture.phase} "
                  f"state={mouse.gesture.state.name} ready={mouse.gesture.ready} "
+                 f"fingers={mouse.finger_states} "
                  f"anchor={mouse.click_anchor} sample_age_ms={mouse.sample_age_ms} "
                  f"input_reject={mouse.rejection_reason} "
                  f"xy={mouse.output_position} L/R={mouse.click_counts['left']}/{mouse.click_counts['right']} "

@@ -58,4 +58,5 @@ def mouse_snapshot(mouse):
                 counts=dict(mouse.click_counts), clicked_at=mouse.last_click_position,
                 rejection=mouse.rejection_reason,
                 sample_age_ms=mouse.sample_age_ms,
+                finger_states=mouse.finger_states,
                 history=[dict(timestamp=t, screen=p) for t, p in mouse.history.records])

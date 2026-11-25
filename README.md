@@ -95,6 +95,11 @@ Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPi
 이어가되 클릭 판정은 취소한다. 연결할 수 있는 Classic 관측도 없으면 짧게 위치를 유지한 뒤
 추적 손실로 표시한다. 새로 나타난 무관한 Classic 좌표로 마우스를 옮기지 않는다.
 검지 굽힘은 관절 각도와 손목 기준 거리로 구분하며, 큰 단발성 좌표 튐은 다음 관측으로 확인한다.
+검지와 중지는 같은 기준으로 각각 판정한다. 펴짐 진입은 각도 145°·길이 비율 1.06 이상,
+유지는 135°·1.04 이상으로 구분해 경계값의 작은 흔들림이 준비 자세를 계속 취소하지 않게 한다.
+접힘은 115° 이하 또는 비율 1.02 이하에서 진입하고, 125° 이하 또는 비율 1.04 이하에서 유지한다.
+유효한 관절 관측이 없으면 이전 자세를 재사용하지 않는다. 미리보기에는 검지(빨강)·중지(초록)의
+관절 연결선, 손끝과 `INDEX`/`MIDDLE` 인식 상태를 표시한다. 상태창에는 클릭 준비에 필요한 다음 동작도 표시한다.
 `pointer/`의 기존 알고리즘과 `Tracker.latest()`의 반환 형식은 변경하지 않았다.
 
 `--mouse`를 지정하면 `MOVE` 상태로 시작한다. 검지·중지의 자세로 다음처럼 조작한다.
@@ -118,6 +123,8 @@ Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPi
 단일 굽힘 클릭은 200ms, 두 손가락 굽힘 해제는 120ms, 두 손가락을 펴는 재준비는 120ms를
 확인하며 각각 서로 다른 카메라 관측 3개 이상을 요구한다. UI 타이머 반복만으로 확정하지 않는다.
 단일 굽힘 확인 중 다른 손가락도 접히거나 접히는 중으로 보이면 클릭 후보를 취소한다.
+접는 손가락만 잠깐 `transition`으로 흔들리는 경우에는 최대 90ms까지 후보를 유지한다.
+그 구간에는 클릭하지 않고 확정 표본 수도 늘리지 않으며, 다시 확실한 접힘을 확인한 뒤 클릭한다.
 따라서 두 손가락을 접을 때는 200ms 이내에 함께 접는다. 확인 시간이 지난 뒤 두 번째 손가락을
 접는 동작은 이미 확정된 단일 클릭을 되돌릴 수 없다. 낮은 FPS에서는 확인에 더 오래 걸릴 수 있다.
 
@@ -135,8 +142,10 @@ RIGHT_PENDING, LEFT_CLICK, RIGHT_CLICK, UNLOCK_PENDING, UNLOCK을 구분한다.
 화면 좌표에는 기존 ROI/캘리브레이션과 선택 모니터의 전역 위치를 적용한다.
 클릭은 별도 `hybrid/windows_mouse.py`의 Windows SendInput 백엔드를 통해 전달한다.
 
-마우스 모드는 커서와 레이저에 하나의 출력 좌표를 사용한다. 카메라 샘플 사이를 UI 주기로
-최대 40ms 동안 보간하고, 고정 해제·손실 뒤 복귀 시에만 이동을 초당 2400 논리 픽셀 이내로 제한한다.
+마우스 모드는 커서와 레이저에 하나의 출력 좌표를 사용한다. 정상 이동에서는 검증된 실제 검지
+랜드마크(`raw_mediapipe`)를 화면으로 변환해 같은 UI 갱신에서 즉시 반영한다. NumPy 검출과 결합은
+계속 실행하지만 커서 기준점에는 결합 보정량을 더하지 않는다. 이전의 한 프레임 이동 보간도 제거했다.
+고정 해제·손실 뒤 복귀 시에만 이동을 초당 2400 논리 픽셀 이내로 제한한다.
 정상 이동에는 이 복귀 속도 제한을 적용하지 않는다.
 레이저에 기존 1€ 필터와 스프링 평활을 다시 적용하지 않아 중복 지연을 피한다.
 이동 중 검지의 `transition` 각도만으로 유효한 위치 관측을 버리지 않는다.
@@ -163,7 +172,7 @@ RIGHT_PENDING, LEFT_CLICK, RIGHT_CLICK, UNLOCK_PENDING, UNLOCK을 구분한다.
 카메라 읽기 완료부터 입력 처리까지 150ms를 넘는 프레임을 무조건 버리던 기준을 250ms로 맞추고,
 검출기의 짧은 관측 공백 유지도 180ms에서 250ms로 맞췄다. 유효한 180ms 지연 프레임과
 200ms 랜드마크 공백을 회귀 테스트로 검증했다. 250ms를 넘긴 관측으로 클릭을 확정하지 않는다.
-Classic 대체 추적에서도 UI 중복 틱이 이동 보간을 중단하지 않으며, 미래 시각의 이상 관측이
+Classic 대체 추적에서도 UI 중복 틱이 복귀 이동을 중단하지 않으며, 미래 시각의 이상 관측이
 이후 정상 시각의 추적을 막지 않도록 한다. 이 변경은 처리 속도 향상을 의미하지 않는다.
 
 ```bash
@@ -242,9 +251,10 @@ python -m apps.replay_tracking data/cursor_trace.jsonl
 | 항목 | 기록 필드 |
 |---|---|
 | 원시 좌표와 선택 결과 | `sample.raw_classic`, `raw_mediapipe`, `fused_tip`, `tip`, `source`, `status`, `rejection` |
+| 실제 마우스 기준점 | 검증된 `tracked` 관측은 `raw_mediapipe`, 그 외에는 `tip` (`TrackingSample.pointer_tip`) |
 | 카메라 해상도·처리 시간 | `sample.frame_size`, `sample.timings`, `sample.timestamp`, `now` |
 | ROI·보정·화면 좌표계 | `mapping`, `projection.valid`, `projection.reason`, `projection.local`, `projection.screen` |
-| 상태 머신과 고정·클릭 위치 | `mouse.gesture_state`, `mouse.phase`, `mouse.locked`, `mouse.ready`, `mouse.history`, `mouse.anchor`, `mouse.clicked_at`, `mouse.counts` |
+| 상태 머신과 고정·클릭 위치 | `mouse.gesture_state`, `mouse.phase`, `mouse.locked`, `mouse.ready`, `mouse.finger_states`, `mouse.history`, `mouse.anchor`, `mouse.clicked_at`, `mouse.counts` |
 | 입력 지연과 거절 원인 | `mouse.sample_age_ms`, `mouse.rejection` |
 | 최종 출력과 DPI 확인 | `mouse.screen`, 세션의 `screen_dpr`/화면 목록, `observed_cursor.qt_logical`/`windows_physical` |
 

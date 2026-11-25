@@ -29,6 +29,7 @@ class MouseController:
         self.last_sample = self.output_position = self.click_anchor = None
         self.last_valid_time = None
         self.sample_age_ms = None
+        self.finger_states = None
         self.can_coast = self.sample_moving = False
         self.tracking_state, self.rejection_reason = "idle", None
 
@@ -40,6 +41,16 @@ class MouseController:
         self.enabled, self.error = enabled, None
         self.reset()
 
+    @property
+    def instruction(self):
+        if self.gesture.state == GestureState.UNLOCK:
+            return "검지만 펴서 이동"
+        if self.gesture.state == GestureState.LOCK_PENDING:
+            return "검지와 중지를 모두 펴서 고정 확정"
+        if self.gesture.holding:
+            return "검지만 접기: 좌클릭 / 중지만 접기: 우클릭" if self.gesture.ready else "검지와 중지를 모두 펴서 클릭 준비"
+        return "중지를 추가로 펴서 고정" if self.history.anchor(self.last_sample) is not None else "검지만 펴고 잠깐 멈춰 고정 준비"
+
     def update(self, sample, allowed=True):
         if not self.enabled or not allowed:
             self.reset()
@@ -50,7 +61,7 @@ class MouseController:
         try:
             age = now - sample.timestamp
             self.sample_age_ms = age * 1000
-            fresh_tip = 0 <= age <= self.stale_after and normalized_point(sample.tip)
+            fresh_tip = 0 <= age <= self.stale_after and normalized_point(sample.pointer_tip)
             if (not fresh_tip or sample.states is None or len(sample.states) != 4
                     or sample.status != "tracked"):
                 self._missing(sample, now, fresh_tip)
@@ -67,6 +78,7 @@ class MouseController:
                 self.motion.stop(now)
                 return
             self.last_sample, self.last_valid_time = sample.timestamp, now
+            self.finger_states = sample.states
             self.rejection_reason = None
             self.sample_moving = False
             anchor = self.history.anchor(sample.timestamp)
@@ -90,7 +102,7 @@ class MouseController:
                           and sample.states[1] != "extended")
                 self.can_coast = moving
                 if moving:
-                    point = self.map_point(sample.tip)
+                    point = self.map_point(sample.pointer_tip)
                     if point is None or not all(math.isfinite(v) for v in point):
                         self._reject_mapping(now)
                         return
@@ -116,9 +128,10 @@ class MouseController:
             self.reset()
 
     def _missing(self, sample, now, fresh_tip):
+        self.finger_states = None
         age = now - sample.timestamp
         self.rejection_reason = ("future_sample" if age < 0 else "stale_sample" if age > self.stale_after
-                                 else "invalid_camera_coordinate" if not normalized_point(sample.tip)
+                                 else "invalid_camera_coordinate" if not normalized_point(sample.pointer_tip)
                                  else "missing_finger_states" if sample.states is None or len(sample.states) != 4
                                  else "tracking_" + sample.status)
         self.history.clear()
@@ -137,7 +150,7 @@ class MouseController:
         self.tracking_state = ("fallback" if sample.status == "fallback" else "coasting") if recent else "lost"
         if recent and fresh_tip and self.can_coast and sample.status in ("coasting", "fallback"):
             if sample.timestamp != self.last_sample:
-                point = self.map_point(sample.tip)
+                point = self.map_point(sample.pointer_tip)
                 if point is None or not all(math.isfinite(v) for v in point):
                     self._reject_mapping(now)
                     return

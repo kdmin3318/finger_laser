@@ -264,3 +264,23 @@ def test_mapping_defaults_and_explicit_overrides(options, roi, ignored):
     assert tuple(args.roi) == tuple(roi)
     assert args.ignore_calibration == ignored
     assert tuple(args.region) == overlay.DEFAULT_REGION
+
+
+def test_200_percent_laser_and_cursor_match_current_actual_index_landmark(control):
+    from hybrid.tracking import TrackingSample
+    from hybrid.coordinates import map_mouse_point
+    window, tracker, now = control
+    window.roi = (0, 0, 1, 1)
+    window.overlay.setGeometry(QRect(0, 0, 1440, 900))
+    for i in range(6):
+        now[0] += 0.03
+        raw = (0.5 + i * 0.02, 0.4 + i * 0.01)
+        fused = (raw[0] + 0.01, raw[1] + 0.015)
+        tracker.tip, tracker.tip_time, tracker.active = fused, now[0], True
+        tracker.interaction = (now[0], fused, LEFT)
+        tracker.tracking_sample = TrackingSample(*tracker.interaction, source="fused", raw_mediapipe=raw)
+        window.tick()
+        expected = tuple(round(v) for v in map_mouse_point(raw, window.roi, (0, 0, 1440, 900)).screen)
+        assert window.mouse.output_position == expected
+        assert (window.overlay.pos.x(), window.overlay.pos.y()) == expected
+        window.mouse.backend.move_to.assert_called_with(*expected)

@@ -8,11 +8,11 @@ from tests.test_gestures import BENT, LEFT, RIGHT, LEFT_CLICK
 from tests.test_mouse import feed, lock_controller, setup_controller
 
 
-def test_motion_fills_one_frame_without_long_smoothing_tail():
+def test_motion_uses_latest_fingertip_in_same_frame_without_interpolation_lag():
     motion = CursorMotion()
     motion.aim((0, 0), 0, 0)
     motion.aim((30, 0), 0.03, 0.03)
-    assert motion.render(0.045) == pytest.approx((15, 0))
+    assert motion.render(0.03) == pytest.approx((30, 0))
     assert motion.render(0.06) == pytest.approx((30, 0))
 
 
@@ -26,15 +26,16 @@ def test_normal_fast_motion_is_not_subject_to_recovery_speed_cap():
     assert motion.render(0.096)[0] - 400 <= 40
 
 
-def test_ui_ticks_interpolate_without_new_camera_samples():
+def test_ui_ticks_keep_latest_fingertip_without_trailing_motion():
     controller, backend, now = setup_controller()
     controller.update((0, (0.5, 0.5), LEFT))
     now[0] = 0.03
     sample = (0.03, (0.53, 0.5), LEFT)
     controller.update(sample)
+    assert controller.output_position == (530, 400)
     now[0] = 0.045
     controller.update(sample)
-    assert 500 < controller.output_position[0] < 530
+    assert controller.output_position == (530, 400)
     now[0] = 0.06
     controller.update(sample)
     assert controller.output_position == (530, 400)
@@ -149,3 +150,21 @@ def test_future_sample_does_not_poison_following_valid_move_timestamps():
     controller.update((1, (0.5, 0.5), LEFT))
     assert controller.output_position == (500, 400)
     assert controller.rejection_reason is None
+
+
+def test_pointer_uses_actual_index_landmark_without_fusion_offset_or_frame_delay():
+    controller, backend, now = setup_controller()
+    for i in range(8):
+        now[0] = i * 0.03
+        tip = (0.5 + i * 0.01, 0.4 + i * 0.01)
+        controller.update(TrackingSample(now[0], (tip[0] + 0.012, tip[1] + 0.01), LEFT,
+                                         source="fused", raw_mediapipe=tip))
+        assert controller.output_position == (round(tip[0] * 1000), round(tip[1] * 800))
+        backend.move_to.assert_called_with(*controller.output_position)
+
+
+@pytest.mark.parametrize("source,status,raw", [("classic", "fallback", (0.8, 0.8)),
+    ("held", "coasting", (0.8, 0.8)), ("fused", "tracked", (float("nan"), 0.5))])
+def test_unverified_raw_landmark_does_not_replace_held_or_fallback_position(source, status, raw):
+    sample = TrackingSample(0, (0.5, 0.5), LEFT, source, status, raw_mediapipe=raw)
+    assert sample.pointer_tip == (0.5, 0.5)

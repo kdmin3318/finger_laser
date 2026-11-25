@@ -201,6 +201,21 @@ class Tracker(threading.Thread):
         elif out.tip is not None:
             color = (0, 0, 255) if out.active else (120, 120, 255)
             cv2.circle(img, (int(out.tip[0] * pw), int(out.tip[1] * ph)), 10, color, -1)
+        landmarks = getattr(out, "landmarks", None)
+        if landmarks is not None:
+            states = getattr(out, "finger_states", None)
+            for finger, (base, end, name, color) in enumerate(((5, 8, "INDEX", (0, 0, 255)),
+                                                              (9, 12, "MIDDLE", (0, 255, 0)))):
+                for a in range(base, end):
+                    p0 = (int(landmarks[a][0] * pw), int(landmarks[a][1] * ph))
+                    p1 = (int(landmarks[a + 1][0] * pw), int(landmarks[a + 1][1] * ph))
+                    cv2.line(img, p0, p1, color, 2)
+                tip = landmarks[end][:2]
+                point = (int(tip[0] * pw), int(tip[1] * ph))
+                cv2.circle(img, point, 7, color, -1)
+                label = name + ": " + (states[finger] if states else "unknown")
+                cv2.putText(img, label, (12, 28 + finger * 24),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
         return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
     def latest(self):
@@ -521,7 +536,7 @@ class ControlWindow(QWidget):
             from hybrid.coordinates import map_mouse_point
             from hybrid.trace import mouse_snapshot
             mapping = self._mapping_context()
-            projection = map_mouse_point(sample.tip, **mapping) if sample.tip is not None else None
+            projection = map_mouse_point(sample.pointer_tip, **mapping) if sample.pointer_tip is not None else None
             observed = None
             if self.mouse is not None and callable(getattr(self.mouse.backend, "cursor_state", None)):
                 try:
@@ -556,6 +571,9 @@ class ControlWindow(QWidget):
         if self.mouse is not None:
             extra += " · 마우스 " + ("켜짐" if self.mouse.enabled else "일시정지") + " (m 전환)"
             extra += f" · {self.mouse.gesture.phase} · 고정 좌표 {self.mouse.click_anchor}"
+            poses = self.mouse.finger_states
+            extra += (f"\n검지 {poses[0]} · 중지 {poses[1]}" if poses else "\n손가락 자세 확인 중")
+            extra += f" · {self.mouse.instruction}"
             if self.mouse.error:
                 extra += f"\n마우스 오류: {self.mouse.error}"
             if self.mouse.tracking_state == "mapping_rejected" and self.last_mapping is not None:
