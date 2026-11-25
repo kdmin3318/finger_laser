@@ -3,8 +3,9 @@ import math
 
 
 class CursorMotion:
-    def __init__(self, max_speed=2400.0):
+    def __init__(self, max_speed=2400.0, direct=False):
         self.max_speed = max_speed
+        self.direct = direct
         self.reset()
 
     def reset(self):
@@ -28,7 +29,10 @@ class CursorMotion:
         self.target = tuple(point)
         if not self.recovering:
             # 새 표본을 받은 갱신에서도 바로 반응한다. 다음 카메라 프레임을 기다리지 않는다.
-            self._advance(0.012)
+            if self.direct:
+                self.position = self.target
+            else:
+                self._advance(0.012)
         self.rendered = now
 
     def render(self, now):

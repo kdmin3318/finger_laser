@@ -219,7 +219,7 @@ def test_monitor_origin_change_keeps_local_homography_but_clears_global_click_an
 @pytest.mark.parametrize("mode", ["left", "right"])
 def test_uncalibrated_default_at_200_percent_tracks_outside_old_roi_and_clicks_prebend(control, mode):
     window, tracker, now = control
-    args = overlay.parse_args(["--detector", "hybrid", "--mouse", "--debug-tracking"])
+    args = overlay.parse_args(["--detector", "hybrid", "--mouse", "--debug-tracking", "--no-camera-background"])
     window.roi = args.roi
     window.overlay.setGeometry(QRect(0, 0, 1440, 900))
     assert window.homography is None and args.ignore_calibration
@@ -275,9 +275,9 @@ def test_mouse_default_does_not_load_an_existing_calibration(control, monkeypatc
 
 @pytest.mark.parametrize("options,roi,ignored", [
     ([], overlay.POINT_ROI, False),
-    (["--mouse", "--detector", "hybrid"], overlay.DEFAULT_MOUSE_ROI, True),
-    (["--mouse", "--detector", "hybrid", "--use-calibration"], overlay.DEFAULT_MOUSE_ROI, False),
-    (["--mouse", "--detector", "hybrid", "--roi", "0.2", "0.1", "0.8", "0.9"], (0.2, 0.1, 0.8, 0.9), True),
+    (["--mouse", "--detector", "hybrid"], (0, 0, 1, 1), True),
+    (["--mouse", "--detector", "hybrid", "--use-calibration", "--no-camera-background"], overlay.DEFAULT_MOUSE_ROI, False),
+    (["--mouse", "--detector", "hybrid", "--no-camera-background", "--roi", "0.2", "0.1", "0.8", "0.9"], (0.2, 0.1, 0.8, 0.9), True),
     (["--ignore-calibration"], overlay.POINT_ROI, True),
 ])
 def test_mapping_defaults_and_explicit_overrides(options, roi, ignored):
@@ -309,7 +309,7 @@ def test_200_percent_laser_and_cursor_match_current_actual_index_landmark(contro
 
 def test_default_workspace_continuously_reaches_bottom_right_without_roi_rejections(control):
     window, tracker, now = control
-    args = overlay.parse_args(["--detector", "hybrid", "--mouse"])
+    args = overlay.parse_args(["--detector", "hybrid", "--mouse", "--no-camera-background"])
     window.roi, window.allow_roi_edges = args.roi, args.allow_roi_edges
     window.overlay.setGeometry(QRect(0, 0, 1440, 900))
     positions = []

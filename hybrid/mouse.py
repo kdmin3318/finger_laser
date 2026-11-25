@@ -10,12 +10,12 @@ from hybrid.tracking import TRACKING_GRACE, TrackingSample
 
 
 class MouseController:
-    def __init__(self, backend, map_point, clock=None, stale_after=TRACKING_GRACE):
+    def __init__(self, backend, map_point, clock=None, stale_after=TRACKING_GRACE, direct=False):
         self.backend, self.map_point = backend, map_point
         self.clock = clock or time.perf_counter
         self.stale_after = stale_after
         self.gesture = LockClickGesture()
-        self.motion = CursorMotion()
+        self.motion = CursorMotion(direct=direct)
         self.history = StablePointerHistory()
         self.click_counts = {"left": 0, "right": 0}
         self.last_click_position = None

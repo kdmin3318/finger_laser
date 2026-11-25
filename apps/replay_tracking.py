@@ -74,6 +74,7 @@ def replay(path):
             if desired_enabled != controller.enabled:
                 controller.set_enabled(desired_enabled)
             sample = restore_sample(row["sample"])
+            controller.motion.direct = row["mouse"].get("direct", False)
             camera_samples.add(sample.timestamp)
             controller.update(sample, allowed=row["allowed"])
             sources[sample.source] += 1
