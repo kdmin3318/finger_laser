@@ -82,7 +82,13 @@ class MouseController:
             self.rejection_reason = None
             self.sample_moving = False
             anchor = self.history.anchor(sample.timestamp)
-            event = self.gesture.update(sample.states, sample.timestamp, can_lock=anchor is not None)
+            middle_observed = sample.metrics is None or sample.metrics[1] is not None
+            if not middle_observed and self.gesture.state == GestureState.LOCK_PENDING:
+                # 검지는 보이지만 중지만 잘린 경우, 미확정 고정에 갇히지 않는다.
+                # 이미 확정한 고정은 그대로 유지한다.
+                self.gesture.reset()
+            event = self.gesture.update(sample.states, sample.timestamp,
+                                        can_lock=anchor is not None and middle_observed)
             if event == "lock":
                 self.click_anchor = anchor
                 self.motion.stop(now, anchor)

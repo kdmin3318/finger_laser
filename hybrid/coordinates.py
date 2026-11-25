@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 
+DEFAULT_MOUSE_ROI = (0.08, 0.08, 0.92, 0.75)  # 아래쪽에는 손바닥이 영상에 남을 여유를 둔다.
+
 
 @dataclass(frozen=True)
 class MappingResult:
@@ -33,7 +35,8 @@ def valid_homography(matrix):
         return False
 
 
-def map_mouse_point(tip, roi, geometry, homography=None, camera_size=None, calibration_camera_size=None):
+def map_mouse_point(tip, roi, geometry, homography=None, camera_size=None, calibration_camera_size=None,
+                    allow_roi_edges=False):
     """입력은 반전된 전체 카메라의 정규화 좌표, 출력은 Qt 전역 논리 좌표다."""
     if not normalized_point(tip):
         return MappingResult(False, "invalid_camera_coordinate", tip)
@@ -43,6 +46,7 @@ def map_mouse_point(tip, roi, geometry, homography=None, camera_size=None, calib
     if width <= 1 or height <= 1 or not all(math.isfinite(v) for v in geometry):
         return MappingResult(False, "invalid_screen_geometry", tip)
     denominator = None
+    reason = "ok"
     if homography is not None:
         if camera_size and calibration_camera_size:
             if (len(camera_size) != 2 or len(calibration_camera_size) != 2
@@ -68,9 +72,14 @@ def map_mouse_point(tip, roi, geometry, homography=None, camera_size=None, calib
         x0, y0, x1, y1 = roi
         u, v = (tip[0] - x0) / (x1 - x0), (tip[1] - y0) / (y1 - y0)
         if not (0 <= u <= 1 and 0 <= v <= 1):
-            return MappingResult(False, "outside_roi", tip, (u * (width - 1), v * (height - 1)))
+            if not allow_roi_edges:
+                return MappingResult(False, "outside_roi", tip, (u * (width - 1), v * (height - 1)))
+            # 기본 작업 영역을 넘어선 유효한 손끝은 화면 가장자리에 머문다.
+            # 잘못된 정규화 좌표와 발산한 보정 행렬은 이 경로에 도달하지 않는다.
+            u, v = min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
+            reason = "roi_edge"
         x, y = u * (width - 1), v * (height - 1)
-    return MappingResult(True, "ok", tip, (x, y), (gx + x, gy + y), denominator)
+    return MappingResult(True, reason, tip, (x, y), (gx + x, gy + y), denominator)
 
 
 def valid_calibration(data, width, height):

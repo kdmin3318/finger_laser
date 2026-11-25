@@ -212,11 +212,11 @@ def test_uncalibrated_default_at_200_percent_tracks_outside_old_roi_and_clicks_p
 
     for _ in range(10):
         publish((0.5, 0.5))
-    assert window.mouse.output_position == (720, 450)
+    assert window.mouse.output_position == pytest.approx((720, 564), abs=1)
     for _ in range(10):
         publish((0.35, 0.6))
     anchor = window.mouse.output_position
-    assert anchor == (504, 539)
+    assert anchor == (463, 698)
     for _ in range(10):
         publish((0.45, 0.7), RIGHT)
         assert window.mouse.output_position == anchor
@@ -255,8 +255,8 @@ def test_mouse_default_does_not_load_an_existing_calibration(control, monkeypatc
 
 @pytest.mark.parametrize("options,roi,ignored", [
     ([], overlay.POINT_ROI, False),
-    (["--mouse", "--detector", "hybrid"], (0, 0, 1, 1), True),
-    (["--mouse", "--detector", "hybrid", "--use-calibration"], (0, 0, 1, 1), False),
+    (["--mouse", "--detector", "hybrid"], overlay.DEFAULT_MOUSE_ROI, True),
+    (["--mouse", "--detector", "hybrid", "--use-calibration"], overlay.DEFAULT_MOUSE_ROI, False),
     (["--mouse", "--detector", "hybrid", "--roi", "0.2", "0.1", "0.8", "0.9"], (0.2, 0.1, 0.8, 0.9), True),
     (["--ignore-calibration"], overlay.POINT_ROI, True),
 ])
@@ -282,6 +282,28 @@ def test_200_percent_laser_and_cursor_match_current_actual_index_landmark(contro
         tracker.tracking_sample = TrackingSample(*tracker.interaction, source="fused", raw_mediapipe=raw)
         window.tick()
         expected = tuple(round(v) for v in map_mouse_point(raw, window.roi, (0, 0, 1440, 900)).screen)
-        assert window.mouse.output_position == expected
-        assert (window.overlay.pos.x(), window.overlay.pos.y()) == expected
-        window.mouse.backend.move_to.assert_called_with(*expected)
+        assert window.mouse.output_position == pytest.approx(expected, abs=12)
+        assert (window.overlay.pos.x(), window.overlay.pos.y()) == window.mouse.output_position
+        window.mouse.backend.move_to.assert_called_with(*window.mouse.output_position)
+
+
+def test_default_workspace_continuously_reaches_bottom_right_without_roi_rejections(control):
+    window, tracker, now = control
+    args = overlay.parse_args(["--detector", "hybrid", "--mouse"])
+    window.roi, window.allow_roi_edges = args.roi, args.allow_roi_edges
+    window.overlay.setGeometry(QRect(0, 0, 1440, 900))
+    positions = []
+    for i in range(75):
+        now[0] += 0.03
+        fraction = min(i / 48, 1)
+        tip = (0.5 + 0.47 * fraction, 0.4 + 0.42 * fraction)
+        tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
+        tracker.interaction = (now[0], tip, LEFT)
+        window.tick()
+        assert window.mouse.tracking_state == "tracking"
+        assert window.last_mapping.valid
+        assert (window.overlay.pos.x(), window.overlay.pos.y()) == window.mouse.output_position
+        positions.append(window.mouse.output_position)
+    assert positions[-1] == (1439, 899)
+    assert all(0 <= b[0] - a[0] <= 25 and 0 <= b[1] - a[1] <= 25 for a, b in zip(positions, positions[1:]))
+    window.mouse.backend.click.assert_not_called()

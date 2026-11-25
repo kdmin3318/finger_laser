@@ -7,7 +7,7 @@ from PySide6.QtCore import QRect
 
 from apps.common import POINT_ROI
 from apps.overlay import ControlWindow, map_to_screen
-from hybrid.coordinates import map_mouse_point, valid_calibration
+from hybrid.coordinates import DEFAULT_MOUSE_ROI, map_mouse_point, valid_calibration
 from tests.test_gestures import LEFT
 from tests.test_mouse import feed, setup_controller
 
@@ -82,3 +82,16 @@ def test_calibration_from_changed_camera_aspect_is_rejected():
                              camera_size=(640, 480), calibration_camera_size=(1280, 720))
     assert result.reason == "calibration_camera_aspect_changed"
     assert result.screen is None
+
+
+def test_default_workspace_reaches_bottom_right_with_hand_room_in_camera():
+    result = map_mouse_point((0.92, 0.75), DEFAULT_MOUSE_ROI, (0, 0, 1440, 900), allow_roi_edges=True)
+    assert result.valid and result.screen == (1439, 899)
+    beyond = map_mouse_point((0.97, 0.80), DEFAULT_MOUSE_ROI, (0, 0, 1440, 900), allow_roi_edges=True)
+    assert beyond.valid and beyond.reason == "roi_edge" and beyond.screen == (1439, 899)
+    assert not map_mouse_point((0.97, 0.80), DEFAULT_MOUSE_ROI, (0, 0, 1440, 900)).valid
+
+
+@pytest.mark.parametrize("tip", [(1.1, 0.7), (0.9, -0.01), (float("nan"), 0.8)])
+def test_workspace_edge_mapping_never_accepts_invalid_camera_coordinates(tip):
+    assert not map_mouse_point(tip, DEFAULT_MOUSE_ROI, (0, 0, 1440, 900), allow_roi_edges=True).valid

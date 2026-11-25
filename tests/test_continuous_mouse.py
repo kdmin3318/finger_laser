@@ -8,36 +8,43 @@ from tests.test_gestures import BENT, LEFT, RIGHT, LEFT_CLICK
 from tests.test_mouse import feed, lock_controller, setup_controller
 
 
-def test_motion_uses_latest_fingertip_in_same_frame_without_interpolation_lag():
+def test_motion_responds_in_same_frame_then_fills_ui_ticks_smoothly():
     motion = CursorMotion()
     motion.aim((0, 0), 0, 0)
     motion.aim((30, 0), 0.03, 0.03)
-    assert motion.render(0.03) == pytest.approx((30, 0))
-    assert motion.render(0.06) == pytest.approx((30, 0))
+    initial = motion.render(0.03)[0]
+    assert 15 < initial < 30
+    assert initial < motion.render(0.045)[0] < 30
+    for t in (0.06, 0.075, 0.09, 0.105, 0.12, 0.15):
+        motion.render(t)
+    assert motion.position == pytest.approx((30, 0), abs=0.5)
 
 
 def test_normal_fast_motion_is_not_subject_to_recovery_speed_cap():
     motion = CursorMotion()
     motion.aim((0, 0), 0, 0)
     motion.aim((400, 0), 0.03, 0.03)
-    assert motion.render(0.06) == pytest.approx((400, 0))
+    assert motion.render(0.03)[0] > 300
+    assert motion.render(0.06) == pytest.approx((400, 0), abs=3)
     motion.stop(0.07)
     motion.aim((1000, 0), 0.08, 0.08)
     assert motion.render(0.096)[0] - 400 <= 40
 
 
-def test_ui_ticks_keep_latest_fingertip_without_trailing_motion():
+def test_ui_ticks_fill_motion_without_waiting_for_next_camera_sample():
     controller, backend, now = setup_controller()
     controller.update((0, (0.5, 0.5), LEFT))
     now[0] = 0.03
     sample = (0.03, (0.53, 0.5), LEFT)
     controller.update(sample)
-    assert controller.output_position == (530, 400)
+    initial = controller.output_position[0]
+    assert 500 < initial < 530
     now[0] = 0.045
     controller.update(sample)
-    assert controller.output_position == (530, 400)
-    now[0] = 0.06
-    controller.update(sample)
+    assert initial < controller.output_position[0] < 530
+    for t in (0.06, 0.075, 0.09, 0.105, 0.12):
+        now[0] = t
+        controller.update(sample)
     assert controller.output_position == (530, 400)
     backend.click.assert_not_called()
 
@@ -154,12 +161,18 @@ def test_future_sample_does_not_poison_following_valid_move_timestamps():
 
 def test_pointer_uses_actual_index_landmark_without_fusion_offset_or_frame_delay():
     controller, backend, now = setup_controller()
+    reference, _, reference_now = setup_controller()
     for i in range(8):
         now[0] = i * 0.03
         tip = (0.5 + i * 0.01, 0.4 + i * 0.01)
+        reference_now[0] = now[0]
+        reference.update((now[0], tip, LEFT))
         controller.update(TrackingSample(now[0], (tip[0] + 0.012, tip[1] + 0.01), LEFT,
                                          source="fused", raw_mediapipe=tip))
-        assert controller.output_position == (round(tip[0] * 1000), round(tip[1] * 800))
+        assert controller.output_position == reference.output_position
+        if i > 0:
+            assert controller.output_position[0] > previous
+        previous = controller.output_position[0]
         backend.move_to.assert_called_with(*controller.output_position)
 
 
@@ -168,3 +181,52 @@ def test_pointer_uses_actual_index_landmark_without_fusion_offset_or_frame_delay
 def test_unverified_raw_landmark_does_not_replace_held_or_fallback_position(source, status, raw):
     sample = TrackingSample(0, (0.5, 0.5), LEFT, source, status, raw_mediapipe=raw)
     assert sample.pointer_tip == (0.5, 0.5)
+
+
+def test_stationary_hand_jitter_is_reduced_without_losing_final_position():
+    motion = CursorMotion()
+    motion.aim((500, 400), 0, 0)
+    errors = []
+    for i in range(1, 81):
+        t = i * 0.03
+        motion.aim((500 + (6 if i % 2 else -6), 400), t, t)
+        position = motion.render(t + 0.015)
+        if i > 20:
+            errors.append(position[0] - 500)
+    rms = math.sqrt(sum(e * e for e in errors) / len(errors))
+    assert rms < 6 * 0.65  # 6px 진동의 RMS를 35% 이상 줄인다.
+    for i in range(81, 101):
+        t = i * 0.03
+        motion.aim((500, 400), t, t)
+        motion.render(t + 0.015)
+    assert motion.position == (500, 400)
+
+
+def test_middle_out_of_camera_is_not_mistaken_for_lock_gesture():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    for i in range(10):
+        now[0] = 0.3 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.6 + i * 0.01, 0.7),
+            ("extended", "transition", "bent", "bent"), source="mediapipe",
+            metrics=((175, 1.3), None, (60, 0.9), (60, 0.9))))
+        assert not controller.gesture.holding
+        assert controller.tracking_state == "tracking"
+    assert controller.output_position[0] > 650
+    backend.click.assert_not_called()
+
+
+def test_middle_disappearing_during_lock_entry_does_not_trap_visible_index():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    now[0] = 0.3
+    controller.update(TrackingSample(0.3, (0.5, 0.5), ("extended", "transition", "bent", "bent"),
+                                     metrics=((175, 1.3), (135, 1.1), (60, 0.9), (60, 0.9))))
+    assert controller.gesture.holding and not controller.gesture.ready
+    for i in range(12):
+        now[0] = 0.33 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.7, 0.7), ("extended", "transition", "bent", "bent"),
+                                         metrics=((175, 1.3), None, (60, 0.9), (60, 0.9))))
+    assert not controller.gesture.holding and controller.click_anchor is None
+    assert controller.output_position == (700, 560)
+    backend.click.assert_not_called()

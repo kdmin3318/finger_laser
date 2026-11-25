@@ -40,6 +40,7 @@ from pointer.detector import ClassicDetector
 from pointer.filters import OneEuro2D
 from pointer.segment import SkinModel
 from hybrid.tracking import TrackingSample
+from hybrid.coordinates import DEFAULT_MOUSE_ROI
 
 LOST_TIMEOUT = 0.15  # 손을 이 시간(s) 이상 못 찾으면 점을 서서히 끈다
 SMOOTH_TIME = 0.06   # 스프링 평활 시간(s). 작을수록 빠르게 따라오고, 클수록 부드럽다
@@ -443,9 +444,10 @@ class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
     def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None, trace_writer=None,
-                 use_saved_calibration=None, dpi_info=None):
+                 use_saved_calibration=None, dpi_info=None, allow_roi_edges=False):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
+        self.allow_roi_edges = allow_roi_edges
         self.gate, self.classic = gate, classic
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
@@ -460,7 +462,8 @@ class ControlWindow(QWidget):
                   ignored=not use_saved_calibration, logical_size=(geo.width(), geo.height()),
                   stored_screen_units=info.get("screen_coordinate_space", "legacy_qt_logical") if info else None,
                   stored_dpr=info.get("screen_dpr") if info else None,
-                  roi=roi, mapping="calibrated" if self.homography is not None else "roi")), flush=True)
+                  roi=roi, allow_roi_edges=allow_roi_edges,
+                  mapping="calibrated" if self.homography is not None else "roi")), flush=True)
         self.calibration_info = info
         self.mapping_camera_size = None
         self.last_mapping = None
@@ -479,6 +482,7 @@ class ControlWindow(QWidget):
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색)" if classic else ")"))
         self.video = QLabel("카메라 준비 중...")
+        self._shown_preview = self._shown_preview_size = None
         # 창 크기를 바꾸면 미리보기도 비율을 유지하며 따라 커진다(최대화 가능)
         self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.video.setMinimumSize(320, 180)
@@ -552,12 +556,14 @@ class ControlWindow(QWidget):
                                   expected_physical_cursor=self._expected_physical_cursor()))
 
         if preview is not None and self.tracker.want_preview:
-            h, w = preview.shape[:2]
-            qimg = QImage(preview.data, w, h, 3 * w, QImage.Format.Format_RGB888)
-            pix = QPixmap.fromImage(qimg).scaled(
-                self.video.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation)
-            self.video.setPixmap(pix)
+            size = self.video.size()
+            if preview is not self._shown_preview or size != self._shown_preview_size:
+                h, w = preview.shape[:2]
+                qimg = QImage(preview.data, w, h, 3 * w, QImage.Format.Format_RGB888)
+                pix = QPixmap.fromImage(qimg).scaled(
+                    size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                self.video.setPixmap(pix)
+                self._shown_preview, self._shown_preview_size = preview, size
         state = "켜짐" if self.overlay.enabled else "꺼짐"
         hand = ("검지 인식" if visible else "손 인식(검지만 세우면 켜짐)") if found else "손 없음"
         extra = ""
@@ -608,7 +614,8 @@ class ControlWindow(QWidget):
         info = getattr(self, "calibration_info", None) or {}
         return dict(roi=self.roi, geometry=(geo.x(), geo.y(), geo.width(), geo.height()),
                     homography=self.homography, camera_size=getattr(self, "mapping_camera_size", None),
-                    calibration_camera_size=info.get("camera_size"))
+                    calibration_camera_size=info.get("camera_size"),
+                    allow_roi_edges=getattr(self, "allow_roi_edges", False))
 
     def _display_signature(self):
         geo = self.overlay.geometry()
@@ -784,6 +791,7 @@ class ControlWindow(QWidget):
         elif k == Qt.Key.Key_P:
             self.tracker.want_preview = not self.tracker.want_preview
             if not self.tracker.want_preview:
+                self._shown_preview = None
                 self.video.setText("미리보기 꺼짐 (p 로 다시 켜기)")
         elif k == Qt.Key.Key_G:
             self.gate = not self.gate
@@ -812,7 +820,7 @@ def parse_args(argv=None):
     ap.add_argument("--screen", type=int, default=None, help="오버레이를 띄울 모니터 번호 (기본: 주 모니터)")
     ap.add_argument("--roi", type=float, nargs=4, default=None,
                     metavar=("X0", "Y0", "X1", "Y1"),
-                    help="화면 대응 영역(0~1, 마우스 기본: 전체 카메라, 레이저 기본: 오른쪽 노란 사각형)")
+                    help="화면 대응 영역(0~1, 마우스 기본: 영상 안쪽 노란 영역, 직접 지정하면 영역 밖 좌표는 거절)")
     ap.add_argument("--detector", choices=("classic", "mediapipe", "hybrid"), default="classic",
                     help="classic: 직접 구현(기본), mediapipe: 비교용, hybrid: 두 검출기 결합")
     ap.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION, metavar=("X0", "Y0", "X1", "Y1"),
@@ -825,8 +833,9 @@ def parse_args(argv=None):
     calibration.add_argument("--ignore-calibration", action="store_true", help="저장 파일을 보존하고 이번 실행에서는 기존 보정을 사용하지 않음")
     calibration.add_argument("--use-calibration", action="store_true", help="저장 보정을 불러옴 (마우스 모드는 기본적으로 저장 보정을 사용하지 않음)")
     args = ap.parse_args(argv)
+    args.allow_roi_edges = args.mouse and args.roi is None
     if args.roi is None:
-        args.roi = (0.0, 0.0, 1.0, 1.0) if args.mouse else POINT_ROI
+        args.roi = DEFAULT_MOUSE_ROI if args.mouse else POINT_ROI
     args.ignore_calibration = args.ignore_calibration or (args.mouse and not args.use_calibration)
     from hybrid.coordinates import valid_roi
     if not valid_roi(args.roi) or not valid_roi(args.region):
@@ -873,7 +882,8 @@ def main():
         from hybrid.trace import TrackingTrace
         try:
             trace = TrackingTrace(args.trace_tracking, dict(
-                roi=args.roi, classic_region=args.region, detector=args.detector, mirror_applications=1,
+                roi=args.roi, allow_roi_edges=args.allow_roi_edges,
+                classic_region=args.region, detector=args.detector, mirror_applications=1,
                 ignore_calibration=args.ignore_calibration,
                 dpi=dpi_info,
                 camera_units="normalized full mirrored frame", screen_units="Qt logical global pixels",
@@ -893,7 +903,8 @@ def main():
         mouse_backend = WindowsMouseBackend(screen=screen)
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
                             classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend, trace_writer=trace,
-                            use_saved_calibration=not args.ignore_calibration, dpi_info=dpi_info)
+                            use_saved_calibration=not args.ignore_calibration, dpi_info=dpi_info,
+                            allow_roi_edges=args.allow_roi_edges)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)

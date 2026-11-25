@@ -1,4 +1,4 @@
-"""평상시 최신 손끝을 즉시 반영하고 고정/손실 뒤 복귀 때만 이동량을 제한한다."""
+"""작은 떨림은 짧게 평활하고 빠른 이동은 빨리 따라간다. 복귀 이동량은 제한한다."""
 import math
 
 
@@ -27,18 +27,28 @@ class CursorMotion:
             self.position = tuple(point)
         self.target = tuple(point)
         if not self.recovering:
-            self.position = self.target
+            # 새 표본을 받은 갱신에서도 바로 반응한다. 다음 카메라 프레임을 기다리지 않는다.
+            self._advance(0.012)
         self.rendered = now
 
     def render(self, now):
         if self.position is None or self.target is None:
             return self.position
         dt = max(0.0, min(0.05, now - self.rendered))
-        desired = self.target
-        distance = math.dist(self.position, desired)
-        fraction = min(1.0, self.max_speed * dt / distance) if self.recovering and distance else 1.0
-        self.position = tuple(a + (b - a) * fraction for a, b in zip(self.position, desired))
+        self._advance(dt)
         self.rendered = now
         if not self.resume_pending and math.dist(self.position, self.target) <= 1:
             self.recovering = False
         return self.position
+
+    def _advance(self, dt):
+        distance = math.dist(self.position, self.target)
+        if self.recovering:
+            fraction = min(1.0, self.max_speed * dt / distance) if distance else 1.0
+        else:
+            # 여러 프레임을 쌓지 않고 목표까지 거리가 클수록 응답 시간을 줄인다.
+            tau = max(0.008, 0.035 / (1.0 + distance / 12.0))
+            fraction = 1.0 - math.exp(-dt / tau) if dt > 0 else 0.0
+            if distance <= 0.5:
+                fraction = 1.0
+        self.position = tuple(a + (b - a) * fraction for a, b in zip(self.position, self.target))
