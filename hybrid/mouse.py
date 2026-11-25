@@ -176,7 +176,8 @@ class MouseController:
                                  else "tracking_" + sample.status)
         self.history.clear()
         self.sample_moving = False
-        self.gesture.missing()
+        self.gesture.missing(allow_recovery=0 <= age <= self.stale_after
+                             and sample.status in ("lost", "coasting", "fallback"))
         if self.gesture.holding:
             self.tracking_state = "locked"
             self.motion.stop(now, self.click_anchor)

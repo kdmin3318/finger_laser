@@ -2,7 +2,7 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v8"
+GESTURE_POLICY = "two_finger_lock_v9"
 
 
 class GestureState(Enum):
@@ -36,6 +36,7 @@ class LockClickGesture:
         self.lock_started = None
         self.effective_states = None
         self.pose_rule = "categorical"
+        self.ready_recovery_until = None
 
     @property
     def holding(self):
@@ -55,8 +56,12 @@ class LockClickGesture:
             return "RIGHT CLICK"
         return "LOCKED"
 
-    def missing(self):
-        """검출 실패는 조작으로 변환하지 않고 고정을 유지하며 재준비를 요구한다."""
+    def missing(self, allow_recovery=False):
+        """실패 프레임은 클릭하지 않는다. 짧은 손실 전의 미사용 준비만 복구할 수 있다."""
+        if not allow_recovery:
+            self.ready_recovery_until = None
+        elif self.ready and self.holding and self.last_time is not None:
+            self.ready_recovery_until = self.last_time + self.max_gap
         if self.state == GestureState.LOCK_PENDING:
             self.state = GestureState.UNLOCK
         elif self.holding:
@@ -104,6 +109,9 @@ class LockClickGesture:
             return None
         if self.last_time is not None and timestamp - self.last_time > self.max_gap:
             self.missing()
+        if self.ready_recovery_until is not None:
+            self.ready = self.state == GestureState.LOCKED and timestamp <= self.ready_recovery_until
+            self.ready_recovery_until = None
         self.last_time = timestamp
         if (states is None or len(states) != 4
                 or any(s not in ("extended", "transition", "bent") for s in states[:2])):

@@ -137,6 +137,46 @@ def test_locked_missing_detection_preserves_anchor_but_requires_rearm(status, so
     backend.click.assert_called_once_with("left")
 
 
+@pytest.mark.parametrize("button", ["left", "right"])
+@pytest.mark.parametrize("status,source", [("lost", "none"), ("coasting", "held"), ("fallback", "classic")])
+@pytest.mark.parametrize("gap", [.06, .20, .30])
+def test_unused_click_ready_survives_only_short_actual_detection_gaps(button, status, source, gap):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    last_valid = controller.gesture.last_time
+    now[0] = last_valid + .03
+    controller.update(TrackingSample(now[0], None, None, source, status))
+    backend.click.assert_not_called()
+    assert controller.click_anchor == (500, 400)
+    now[0] = last_valid + gap
+    pose = LEFT_CLICK if button == "left" else LEFT
+    controller.update((now[0], (.9, .9), pose))
+    if gap <= controller.gesture.max_gap:
+        backend.click.assert_called_once_with(button)  # 첫 유효 bent에서 바로 클릭
+        assert controller.last_click_position == (500, 400)
+        now[0] += .03
+        controller.update((now[0], (.8, .8), pose))
+        backend.click.assert_called_once_with(button)
+    else:
+        backend.click.assert_not_called()
+        assert not controller.gesture.ready
+
+
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_short_dropout_does_not_rearm_an_already_consumed_click(button):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    pose = LEFT_CLICK if button == "left" else LEFT
+    now[0] = .6
+    controller.update((.6, (.8, .8), pose))
+    backend.click.assert_called_once_with(button)
+    now[0] = .63
+    controller.update(TrackingSample(.63, None, None, "held", "coasting"))
+    now[0] = .66
+    controller.update((.66, (.9, .9), pose))
+    backend.click.assert_called_once_with(button)
+
+
 def test_lock_bypasses_mapper_and_filter_even_for_outside_roi_or_corrupted_target():
     controller, backend, now = setup_controller()
     lock_controller(controller, now)
