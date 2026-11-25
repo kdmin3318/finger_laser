@@ -61,7 +61,7 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 
 `apps.overlay` 옵션:
 - `--screen 1`: 두 번째 모니터(프로젝터 확장 화면)에 띄우기
-- `--camera-background` / `--no-camera-background`: 전체 화면 카메라 켜기/끄기. 마우스 기본은 켜짐
+- `--camera-background` / `--no-camera-background`: 별도 카메라 창 켜기/끄기. 기본은 꺼짐이며 전체 화면으로 전환하지 않음
 - `--camera-width`, `--camera-height`, `--camera-fps`: 요청 촬영 설정. 마우스 기본 `960×540`, `30fps`; 실제 설정은 장치 보고값 확인
 - `--no-camera-mjpeg`: MJPG를 강제하지 않고 장치 기본 형식을 사용. 검은 영상/장치 호환성 점검용
 - `--roi X0 Y0 X1 Y1`: `--no-camera-background`에서 화면에 대응시킬 영역. 마우스 작업 영역 기본은 `0.08 0.08 0.92 0.75`, 레이저 기본은 `0.66 0.12 0.94 0.47`
@@ -75,7 +75,7 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 
 ```bash
 python -m apps.overlay --detector hybrid          # 레이저만 사용
-python -m apps.overlay --detector hybrid --mouse  # 전체 화면 카메라 + 손끝 위 커서/레이저 + 좌/우클릭
+python -m apps.overlay --detector hybrid --mouse  # 미리보기/메뉴 창 + 바탕화면 위 커서/레이저 + 좌/우클릭
 ```
 
 캘리브레이션 없이 다음 명령으로 시작할 수 있다.
@@ -84,15 +84,19 @@ python -m apps.overlay --detector hybrid --mouse  # 전체 화면 카메라 + �
 python -m apps.overlay --detector hybrid --mouse --debug-tracking
 ```
 
-마우스 기본값은 카메라 영상을 화면 전체에 비율 유지해 표시하고, 실제 영상 사각형을 커서 좌표의
-기준으로 사용한다. 검지가 영상 어디에 있든 이동 모드의 마우스와 레이저가 인식된 손끝 위에 겹친다.
-화면과 카메라 비율이 다르면 생기는 검은 여백도 같은 좌표 계산에 포함한다. ROI 확대나 저장 보정을
-적용하지 않으며 영상과 관측을 하나의 묶음으로 읽는다. 이 모드에서는 이동 평활 지연을 추가하지 않는다.
-클릭 고정 중에는 기존처럼 저장 좌표를 유지하고, 해제/손실 뒤 복귀 때만 이동량을 제한한다.
-상단 상태 표시에서 FPS·모드·클릭 횟수를 확인하며 `q` 종료, `m` 마우스 전환, `p` 보조 제어창을 쓴다.
-첫 정상 영상을 확인하기 전에는 작은 준비 창만 띄운다. 촬영 오류·읽기 실패·검은 영상이 들어오면
-전체 화면을 숨기고 제어창에 원인을 표시한다. 전체 화면 모드의 카메라와 레이저는 같은 창에서
-그리므로 영상 위에 별도의 투명 전체 화면 창을 겹치지 않는다.
+기본 실행은 기존 미리보기·상태·조작 창을 유지하고 바탕화면/다른 앱 위에 커서와 레이저를 표시한다.
+레이저, 미리보기, 검지 조건, 마우스, 배경 저장, 피부색, 캘리브레이션과 보정 지우기를 버튼과
+기존 단축키로 조작한다. 카메라 창을 전체 화면으로 띄우거나 메뉴 창을 자동으로 숨기지 않는다.
+
+**최소화와 종료:** `최소화 · 계속 실행` 버튼 또는 제목 표시줄의 최소화를 누르면 추적 타이머와
+마우스 제어가 계속 실행되어 바탕화면에서 사용할 수 있다. 창의 `X` 또는 `q`/ESC는 추적·마우스·
+프로그램을 종료한다. 창을 닫아도 계속 실행되는 트레이 모드는 현재 구현하지 않았다.
+
+영상 위 손끝과 포인터가 직접 겹치는 모습을 확인하려면 `--camera-background`를 추가한다.
+별도의 일반 카메라 창을 띄우며 메뉴 창도 계속 보인다. 이동·크기 변경·제목 표시줄을 포함해
+실제 영상 표시 영역을 기준으로 손끝 좌표를 맞춘다. 이 모드에서는 ROI 확대나 저장 보정을
+적용하지 않고 이동 평활 지연을 추가하지 않는다. 클릭 고정 중에는 저장 좌표를 유지한다.
+첫 정상 영상이 오기 전에는 준비 창만 보이며, 영상 실패/검은 영상은 메뉴 창에서 안내한다.
 
 영상이 검거나 새 촬영 설정이 맞지 않으면 기존 앱을 종료한 뒤 기본 형식으로 시작할 수 있다.
 
@@ -103,7 +107,7 @@ python -m apps.overlay --detector hybrid --mouse --debug-tracking
 카메라 열기 성공만으로 촬영 모드를 승인하지 않고 실제 프레임 읽기를 확인한다. 실패하면 같은
 백엔드의 640×480 기본 형식, 1280×720 기본 형식과 다른 Windows 백엔드를 차례로 시도한다.
 
-슬라이드 위 투명 레이저와 이전 작업 영역 매핑은 다음처럼 선택한다.
+기본 바탕화면 모드는 다음 명령으로 실행한다(`--no-camera-background`는 생략해도 같다).
 
 ```bash
 python -m apps.overlay --detector hybrid --mouse --no-camera-background
@@ -120,7 +124,7 @@ python -m apps.overlay --detector hybrid --mouse --no-camera-background
 `--debug-tracking`의 `Calibration` 로그에서 활성 여부와 실제 ROI를 확인할 수 있다.
 
 `b` 배경 저장, `s` 피부색 샘플은 하이브리드에서도 사용한다. `c` 캘리브레이션은 투명 오버레이에서 사용하며,
-영상에 손끝을 직접 맞추는 전체 화면 카메라 모드에는 적용하지 않는다.
+영상에 손끝을 직접 맞추는 별도 카메라 창에는 적용하지 않는다.
 NumPy 피부색·배경 차분·모폴로지·윤곽 처리를 계속 실행하며 Classic이 검지 하나로 판정한 경우에만
 MediaPipe 검지와 가까운 윤곽을 결합한다. Classic의 손가락 판정이 모호하면 MediaPipe 위치를 사용한다.
 Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPipe 관측을 자르지 않는다.
@@ -146,7 +150,7 @@ Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPi
 | RIGHT CLICK | 고정 상태에서 검지는 유지하고 중지만 접기. 고정 좌표에서 우클릭 1회 |
 | 반복 클릭 | 클릭 후에도 고정 유지. 검지·중지를 다시 모두 펴서 준비한 뒤 원하는 손가락만 접기 |
 | UNLOCK | 두 손가락을 모두 접고 잠깐 유지. 고정을 해제하고 검지만 다시 펴면 이동 재개 |
-| 일시정지/재개 | 전체 화면 카메라 또는 컨트롤 창을 선택한 상태에서 `m` |
+| 일시정지/재개 | 카메라 창 또는 컨트롤 창을 선택한 상태에서 `m` |
 
 고정 진입 전에 검지만 편 자세를 120ms 유지하고, 중지가 `transition` 또는 `extended`로 바뀌면
 그 직전의 마지막 유효한 커서 표시 좌표를 저장해 이동을 멈춘다. 두 손가락이 모두 펴진 자세를
@@ -187,7 +191,7 @@ RIGHT_PENDING, LEFT_CLICK, RIGHT_CLICK, UNLOCK_PENDING, UNLOCK을 구분한다.
 취소한다. 검출이 돌아온 뒤 두 손가락을 모두 펴서 다시 준비해야 클릭할 수 있다.
 캘리브레이션·레이저 끄기(`Space`)·마우스 일시정지는 고정과 클릭 준비를 초기화한다.
 `g`의 검지 조건 토글은 레이저 표시에만 적용하며 마우스의 준비 자세 조건은 유지한다.
-전체 화면 카메라는 영상 표시 사각형을 사용하고, 투명 오버레이는 ROI/캘리브레이션과 모니터 위치를 적용한다.
+별도 카메라 창은 영상 표시 사각형을 사용하고, 바탕화면 오버레이는 ROI/캘리브레이션과 모니터 위치를 적용한다.
 클릭은 별도 `hybrid/windows_mouse.py`의 Windows SendInput 백엔드를 통해 전달한다.
 
 마우스 모드는 커서와 레이저에 하나의 출력 좌표를 사용한다. 투명 오버레이에서는 검증된 실제 검지 랜드마크
@@ -240,14 +244,14 @@ crop 좌표는 전체 프레임 좌표로 변환하고, 좌우 반전은 한 번
 
 ### 끊김 원인과 성능 확인
 
-전체 화면 카메라는 `960×540 / 30fps / MJPG`를 요청하고 OpenCV 작업 스레드는 1개로 설정한다.
+마우스 실행은 `960×540 / 30fps / MJPG`를 요청하고 OpenCV 작업 스레드는 1개로 설정한다.
 미리보기는 NumPy 중간 윤곽 대신 검지·중지 관절만 그리며, 작은 영상을 먼저 960px까지 확대하지 않는다.
 NumPy 검출 자체는 매 프레임 그대로 실행한다. 장치가 요청한 촬영 모드를 지원하지 않을 수 있으므로
 시작 로그의 실제 해상도와 장치 보고 FPS, 상태 표시의 별도 추적 FPS를 확인한다. classic의 기본 촬영
 설정과 알고리즘은 유지한다. 촬영 설정은 `--camera-width 640 --camera-height 480 --camera-fps 30`처럼 바꿀 수 있다.
 
 2026-11-25 같은 정지 이미지 90회 반복 처리에서 이전 설정(1280×720·상세 미리보기)은 약 34.9fps,
-전체 화면용 설정(960×540·간단 미리보기·OpenCV 1스레드)은 약 73.3fps의 처리 여력을 보였다.
+간단 미리보기 설정(960×540·OpenCV 1스레드)은 약 73.3fps의 처리 여력을 보였다.
 새 설정의 전체 처리 중앙값은 13.4ms, p95는 15.0ms였다. 카메라 대기·Qt 표시·실제 손 동작을 제외한
 측정이며 웹캠이 73fps라는 의미가 아니다. 실제 기존 로그는 약 20.6 추적 fps였고, 이번 실행 환경에서는
 카메라 0을 열지 못해 새 설정의 실제 30fps 촬영·추적을 실측하지 못했다.
@@ -369,7 +373,7 @@ python -m apps.replay_tracking data/cursor_trace.jsonl
 | 원시 좌표와 선택 결과 | `sample.raw_classic`, `raw_mediapipe`, `fused_tip`, `tip`, `source`, `status`, `rejection` |
 | 실제 마우스 기준점 | 검증된 `tracked` 관측은 `raw_mediapipe`, 그 외에는 `tip` (`TrackingSample.pointer_tip`) |
 | 카메라 해상도·처리 시간 | `sample.frame_size`, `sample.timings`, `sample.timestamp`, `now` |
-| ROI·보정·화면 좌표계 | `mapping`, `projection.valid`, `projection.reason`, `projection.local`, `projection.screen`; 전체 화면 카메라의 `mapping.geometry`는 영상 표시 영역 |
+| ROI·보정·화면 좌표계 | `mapping`, `projection.valid`, `projection.reason`, `projection.local`, `projection.screen`; 별도 카메라 창의 `mapping.geometry`는 영상 표시 영역 |
 | 상태 머신과 고정·클릭 위치 | `mouse.gesture_state`, `mouse.phase`, `mouse.locked`, `mouse.ready`, `mouse.finger_states`, `mouse.gesture_pose`, `mouse.pose_rule`, `mouse.history`, `mouse.anchor`, `mouse.clicked_at`, `mouse.counts` |
 | 입력 지연과 거절 원인 | `mouse.sample_age_ms`, `mouse.rejection` |
 | 최종 출력과 DPI 확인 | `mouse.screen`, `mouse.direct`, 세션의 `screen_dpr`/화면 목록, `observed_cursor.qt_logical`/`windows_physical` |
