@@ -21,6 +21,13 @@ class CursorMotion:
         self.recovering = self.resume_pending = self.position is not None
 
     def aim(self, point, timestamp, now):
+        if self.direct:
+            # 영상 위 손끝 일치는 복귀 때도 같은 프레임의 현재 좌표를 쓴다.
+            # 이전 위치에서 보간하면 손끝과 마우스/레이저가 서로 떨어진다.
+            self.position = self.target = tuple(point)
+            self.rendered = now
+            self.recovering = self.resume_pending = False
+            return
         self.render(now)
         if self.resume_pending:
             self.recovering, self.resume_pending = True, False
@@ -29,10 +36,7 @@ class CursorMotion:
         self.target = tuple(point)
         if not self.recovering:
             # 새 표본을 받은 갱신에서도 바로 반응한다. 다음 카메라 프레임을 기다리지 않는다.
-            if self.direct:
-                self.position = self.target
-            else:
-                self._advance(0.012)
+            self._advance(0.012)
         self.rendered = now
 
     def render(self, now):

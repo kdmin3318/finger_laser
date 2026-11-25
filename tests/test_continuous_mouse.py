@@ -31,6 +31,34 @@ def test_normal_fast_motion_is_not_subject_to_recovery_speed_cap():
     assert motion.render(0.096)[0] - 400 <= 40
 
 
+def test_direct_fingertip_coordinates_match_immediately_after_recovery():
+    motion = CursorMotion(direct=True)
+    motion.aim((100, 120), 0, 0)
+    motion.stop(0.03)
+    motion.aim((1200, 750), 0.06, 0.06)
+    assert motion.render(0.06) == (1200, 750)
+    assert not motion.recovering and not motion.resume_pending
+
+
+def test_direct_fingertip_recovery_and_unlock_keep_cursor_on_current_landmark():
+    controller, backend, now = setup_controller()
+    controller.motion.direct = True
+    feed(controller, now, LEFT, 0, 10)
+    now[0] = 0.3
+    controller.update((0.3, None, None))
+    now[0] = 0.33
+    controller.update((0.33, (0.9, 0.8), LEFT))
+    assert controller.output_position == (900, 640)
+    feed(controller, now, RIGHT, 0.36, 10)
+    anchor = controller.click_anchor
+    feed(controller, now, LEFT_CLICK, 0.66, 10, tip=(0.2, 0.2))
+    assert controller.output_position == anchor
+    feed(controller, now, BENT, 0.96, 10)
+    feed(controller, now, LEFT, 1.26, 10, tip=(0.1, 0.2))
+    assert controller.output_position == (100, 160)
+    backend.click.assert_called_once_with("left")
+
+
 def test_ui_ticks_fill_motion_without_waiting_for_next_camera_sample():
     controller, backend, now = setup_controller()
     controller.update((0, (0.5, 0.5), LEFT))
