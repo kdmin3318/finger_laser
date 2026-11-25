@@ -23,7 +23,8 @@ def test_display_viewport_preserves_aspect_and_monitor_origin(geometry, frame_si
 
 
 @pytest.mark.parametrize("frame_size", [(960, 540), (640, 480)])
-def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkeypatch, tmp_path, frame_size):
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkeypatch, tmp_path, frame_size, button):
     from apps import overlay
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr(overlay, "CALIB_PATH", tmp_path / "calibration.json")
@@ -64,13 +65,19 @@ def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkey
         assert not laser.isVisible()  # 전체 화면 위에 별도 투명 창을 덮지 않는다.
     for _ in range(10):
         publish((0.5, 0.5))
+    background.move(42, 80)
+    background.resize(700, 450)
+    app.processEvents()
+    publish((0.5, 0.5))
+    vx, vy, vw, vh = background.video_geometry()
+    assert control.mouse.output_position == (round(vx + 0.5 * (vw - 1)), round(vy + 0.5 * (vh - 1)))
     anchor = control.mouse.output_position
     for _ in range(10):
         publish((0.7, 0.7), RIGHT)
     for _ in range(10):
-        publish((0.9, 0.9), LEFT_CLICK)
+        publish((0.9, 0.9), LEFT_CLICK if button == "left" else LEFT)
     assert control.mouse.last_click_position == anchor
-    backend.click.assert_called_once_with("left")
+    backend.click.assert_called_once_with(button)
     control.deleteLater()
     background.deleteLater()
     laser.deleteLater()
@@ -110,11 +117,14 @@ def test_camera_startup_and_failure_never_cover_desktop_with_empty_fullscreen(mo
     app.processEvents()
 
 
-def test_mouse_defaults_request_30fps_and_restore_desktop_overlay_with_menus():
+def test_mouse_defaults_keep_fingertip_alignment_in_windowed_camera():
     args = parse_args(["--detector", "hybrid", "--mouse"])
     from hybrid.coordinates import DEFAULT_MOUSE_ROI
-    assert not args.camera_background and tuple(args.roi) == DEFAULT_MOUSE_ROI
-    assert args.allow_roi_edges and args.ignore_calibration
+    assert args.camera_background and tuple(args.roi) == (0, 0, 1, 1)
+    assert not args.allow_roi_edges and args.ignore_calibration
+    desktop = parse_args(["--detector", "hybrid", "--mouse", "--no-camera-background"])
+    assert not desktop.camera_background and tuple(desktop.roi) == DEFAULT_MOUSE_ROI
+    assert desktop.allow_roi_edges
     assert (args.camera_width, args.camera_height, args.camera_fps, args.opencv_threads) == (960, 540, 30, 1)
     classic = parse_args([])
     assert not classic.camera_configured and not classic.camera_background

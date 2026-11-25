@@ -30,8 +30,8 @@ class CameraBackground(QWidget):
         if hasattr(screen, "geometryChanged"):
             self.setScreen(screen)
         r = screen.geometry()
-        w, h = min(960, round(r.width() * 0.7)), min(600, round(r.height() * 0.7))
-        self.setGeometry(r.x() + (r.width() - w) // 2, r.y() + (r.height() - h) // 2, w, h)
+        w, h = min(960, round(r.width() * 0.62)), min(600, round(r.height() * 0.62))
+        self.setGeometry(r.x() + 16, r.y() + 40, w, h)
         self.frame = self.image = self.frame_size = None
         self.hud = "카메라 준비 중… (q: 종료)"
         self.key_handler = self.close_handler = None

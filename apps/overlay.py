@@ -3,7 +3,7 @@
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
 - 손끝 검출기: classic(기본), mediapipe(비교용), hybrid(고전 영상처리 + MediaPipe).
 - 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
-- --mouse는 미리보기/조작 창과 바탕화면 위 포인터를 사용한다. --camera-background로 별도 카메라 창 사용.
+- --mouse는 일반 카메라 창의 손끝과 포인터를 맞춘다. --no-camera-background로 바탕화면 매핑 사용.
 - 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
   카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
 
@@ -30,9 +30,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QKeyEvent, QPainter, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import QApplication, QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRadialGradient
+from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from apps.common import (DATA, DEFAULT_REGION, POINT_ROI, SAMPLE_BOX, SKIN_PATH, draw_detection, norm_rect_px,
                          open_camera, proc_to_frame)
@@ -514,30 +514,18 @@ class ControlWindow(QWidget):
         self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.video.setMinimumSize(320, 180)
         self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.video.setVisible(camera_background is None)
         self.status = QLabel()
         self.status.setWordWrap(True)
         lay = QVBoxLayout(self)
         lay.addWidget(self.video, 1)
         lay.addWidget(self.status)
-        menu = QGridLayout()
-        self.action_buttons = {}
-        actions = [("레이저 전환 (Space)", Qt.Key.Key_Space), ("미리보기 (P)", Qt.Key.Key_P),
-                   ("검지 조건 (G)", Qt.Key.Key_G)]
-        if mouse_backend is not None:
-            actions.append(("마우스 전환 (M)", Qt.Key.Key_M))
-        if classic:
-            actions += [("배경 저장 (B)", Qt.Key.Key_B), ("피부색 저장 (S)", Qt.Key.Key_S)]
-        if camera_background is None:
-            actions += [("캘리브레이션 (C)", Qt.Key.Key_C), ("보정 지우기 (X)", Qt.Key.Key_X)]
-        for i, (label, key) in enumerate(actions):
-            button = QPushButton(label)
-            button.clicked.connect(lambda checked=False, key=key: self._trigger_key(key))
-            menu.addWidget(button, i // 3, i % 3)
-            self.action_buttons[key] = button
-        self.minimize_button = QPushButton("최소화 · 계속 실행")
-        self.minimize_button.clicked.connect(self.showMinimized)
-        menu.addWidget(self.minimize_button, (len(actions) + 2) // 3, 0, 1, 3)
-        lay.addLayout(menu)
+        self.shortcuts = QLabel("Space: 레이저 · P: 미리보기 · G: 검지 조건"
+                               + (" · M: 마우스" if mouse_backend is not None else "")
+                               + (" · B: 배경 · S: 피부색" if classic else "")
+                               + (" · C: 보정 · X: 보정 지우기" if camera_background is None else ""))
+        self.shortcuts.setWordWrap(True)
+        lay.addWidget(self.shortcuts)
         self.window_help = QLabel("최소화하면 계속 작동합니다. 창 닫기 또는 q는 프로그램 종료입니다.")
         self.window_help.setWordWrap(True)
         lay.addWidget(self.window_help)
@@ -665,7 +653,9 @@ class ControlWindow(QWidget):
                 print(debug_text, flush=True)
                 self.last_debug_print = time.perf_counter()
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
-        if self.homography is not None:
+        if self.camera_background is not None:
+            mapping = "손끝 일치: 일반 카메라 창의 검지 끝에 커서·레이저 표시 (중지를 펴면 좌표 고정)"
+        elif self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
         else:
             mapping = "캘리브레이션 없음(c): 노란 사각형 안에서 움직이면 화면 전체에 대응"
@@ -900,9 +890,6 @@ class ControlWindow(QWidget):
         elif self.classic and k == Qt.Key.Key_S:
             self.tracker.commands.append("skin")
 
-    def _trigger_key(self, key):
-        self.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
-
     def closeEvent(self, e):
         self.timer.stop()
         if self.trace is not None:
@@ -930,8 +917,8 @@ def parse_args(argv=None):
                     help="classic 검출기가 손을 찾는 카메라 영역(얼굴을 빼면 오검출이 준다)")
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
-    ap.add_argument("--camera-background", action=argparse.BooleanOptionalAction, default=False,
-                    help="별도 카메라 창의 보이는 검지 끝에 커서를 맞춤 (기본: 꺼짐, 전체 화면 사용 안 함)")
+    ap.add_argument("--camera-background", action=argparse.BooleanOptionalAction, default=None,
+                    help="일반 카메라 창의 보이는 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, 전체 화면 사용 안 함)")
     ap.add_argument("--camera-width", type=int, help="요청 카메라 폭 (마우스 기본 960, classic 기본 1280)")
     ap.add_argument("--camera-height", type=int, help="요청 카메라 높이 (마우스 기본 540, classic 기본 720)")
     ap.add_argument("--camera-fps", type=float, help="요청 촬영 FPS (마우스 기본 30, 실제 지원 여부는 장치 설정 확인)")
@@ -944,6 +931,8 @@ def parse_args(argv=None):
     calibration.add_argument("--ignore-calibration", action="store_true", help="저장 파일을 보존하고 이번 실행에서는 기존 보정을 사용하지 않음")
     calibration.add_argument("--use-calibration", action="store_true", help="저장 보정을 불러옴 (마우스 모드는 기본적으로 저장 보정을 사용하지 않음)")
     args = ap.parse_args(argv)
+    if args.camera_background is None:
+        args.camera_background = args.mouse and args.roi is None and not args.use_calibration
     if args.camera_background and not args.mouse:
         ap.error("--camera-background는 --detector hybrid --mouse와 함께 사용하세요.")
     if args.camera_background and (args.use_calibration or args.roi is not None and tuple(args.roi) != (0, 0, 1, 1)):
@@ -1028,7 +1017,7 @@ def main():
     tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking or trace is not None,
                       camera_options=camera_options, preview_details=not args.camera_background)
     tracker.want_background = args.camera_background
-    tracker.want_preview = True
+    tracker.want_preview = not args.camera_background
     tracker.start()
     background = None
     if args.camera_background:
@@ -1047,8 +1036,8 @@ def main():
                             allow_roi_edges=args.allow_roi_edges, camera_background=background)
     # 메뉴가 화면 아래로 잘리지 않도록 컨트롤 창을 화면 안쪽 위에 배치한다.
     avail = screen.availableGeometry()
-    control_width = min(720, avail.width() - 32)
-    control.resize(control_width, min(600, avail.height() - 64))
+    control_width = min(440 if background is not None else 720, avail.width() - 32)
+    control.resize(control_width, min(280 if background is not None else 600, avail.height() - 64))
     control.move(avail.right() - control_width - 16, avail.top() + 24)
     if background is not None:
         background.key_handler = control.keyPressEvent

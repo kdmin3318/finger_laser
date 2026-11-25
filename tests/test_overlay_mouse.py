@@ -275,7 +275,7 @@ def test_mouse_default_does_not_load_an_existing_calibration(control, monkeypatc
 
 @pytest.mark.parametrize("options,roi,ignored", [
     ([], overlay.POINT_ROI, False),
-    (["--mouse", "--detector", "hybrid"], overlay.DEFAULT_MOUSE_ROI, True),
+    (["--mouse", "--detector", "hybrid"], (0, 0, 1, 1), True),
     (["--mouse", "--detector", "hybrid", "--use-calibration", "--no-camera-background"], overlay.DEFAULT_MOUSE_ROI, False),
     (["--mouse", "--detector", "hybrid", "--no-camera-background", "--roi", "0.2", "0.1", "0.8", "0.9"], (0.2, 0.1, 0.8, 0.9), True),
     (["--ignore-calibration"], overlay.POINT_ROI, True),
@@ -329,17 +329,19 @@ def test_default_workspace_continuously_reaches_bottom_right_without_roi_rejecti
     window.mouse.backend.click.assert_not_called()
 
 
-def test_restored_menu_buttons_dispatch_existing_controls(control):
+def test_original_shortcuts_remain_without_added_button_grid(control):
+    from PySide6.QtWidgets import QPushButton
     window, tracker, now = control
-    for key in (Qt.Key.Key_Space, Qt.Key.Key_P, Qt.Key.Key_G, Qt.Key.Key_M,
-                Qt.Key.Key_B, Qt.Key.Key_S, Qt.Key.Key_C, Qt.Key.Key_X):
-        assert window.action_buttons[key].text()
-    window.action_buttons[Qt.Key.Key_B].click()
-    window.action_buttons[Qt.Key.Key_S].click()
+    assert not window.findChildren(QPushButton)
+    assert "B:" in window.shortcuts.text() and "M:" in window.shortcuts.text()
+    def press(key):
+        window.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+    press(Qt.Key.Key_B)
+    press(Qt.Key.Key_S)
     assert tracker.commands == ["bg", "skin"]
-    window.action_buttons[Qt.Key.Key_M].click()
+    press(Qt.Key.Key_M)
     assert not window.mouse.enabled
-    window.action_buttons[Qt.Key.Key_M].click()
+    press(Qt.Key.Key_M)
     assert window.mouse.enabled
 
 
@@ -350,7 +352,7 @@ def test_minimizing_menu_keeps_tracking_and_desktop_mouse_control_running(contro
     frames(window, tracker, now, LEFT, 10)
     initial = window.mouse.output_position
     window.timer.start(16)
-    window.minimize_button.click()
+    window.showMinimized()
     app.processEvents()
     assert window.isMinimized() and window.timer.isActive()
     assert not tracker.stop_event.is_set() and window.mouse.enabled
