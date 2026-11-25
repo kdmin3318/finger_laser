@@ -108,9 +108,10 @@ def test_verified_classic_fallback_moves_without_rearming_clicks():
         controller.update(sample)
     assert controller.output_position[0] > 680
     assert controller.tracking_state == "fallback"
+    backend.click.assert_not_called()
     feed(controller, now, RIGHT, 1.5, 10)
     feed(controller, now, LEFT_CLICK, 1.8, 10)
-    backend.click.assert_not_called()
+    backend.click.assert_called_once_with("left")  # 새 유효 두 손가락 관측으로 다시 준비한 뒤 클릭
 
 
 def test_slow_but_fresh_inference_is_usable_for_move_not_a_false_loss():
@@ -126,15 +127,17 @@ def test_slow_but_fresh_inference_is_usable_for_move_not_a_false_loss():
     assert controller.tracking_state == "lost"
 
 
-def test_real_move_loss_requires_new_stable_preparation_before_lock():
+def test_real_move_loss_allows_new_confirmed_two_finger_lock_without_inventing_clicks():
     controller, backend, now = setup_controller()
     feed(controller, now, LEFT, 0, 10)
     now[0] = 1.0
     controller.update((1.0, None, None))
     assert controller.tracking_state == "lost"
     feed(controller, now, RIGHT, 1.03, 10)
-    assert not controller.gesture.holding
+    assert controller.gesture.holding and controller.gesture.ready
     backend.click.assert_not_called()
+    feed(controller, now, LEFT_CLICK, 1.33, 10)
+    backend.click.assert_called_once_with("left")
 
 
 def test_move_ignores_legacy_bend_prediction_metrics():

@@ -20,12 +20,13 @@ def locked_gesture():
     return gesture
 
 
-def test_move_bend_never_clicks_and_two_finger_start_cannot_lock():
+def test_move_bend_never_clicks_and_two_finger_start_locks_after_confirmation():
     gesture = LockClickGesture()
-    assert not any(feed(gesture, RIGHT, 0, 10))
-    assert not gesture.holding
-    feed(gesture, LEFT, 0.3, 10)
-    assert not any(feed(gesture, BENT, 0.6, 30))
+    assert feed(gesture, RIGHT, 0, 10)[0] == "lock"
+    assert gesture.holding and gesture.ready
+    gesture.reset()
+    feed(gesture, LEFT, 0, 10)
+    assert not any(feed(gesture, BENT, 0.3, 30))
     assert gesture.phase == "MOVE"
 
 

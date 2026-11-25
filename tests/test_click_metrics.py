@@ -7,11 +7,11 @@ from tests.test_mouse import feed, lock_controller, setup_controller
 
 
 @pytest.mark.parametrize("button", ["left", "right"])
-def test_short_flex_with_partial_companion_curl_clicks_once_at_locked_anchor(button):
+def test_two_bent_observations_cancel_single_click_even_with_partial_companion_lengths(button):
     controller, backend, now = setup_controller()
     lock_controller(controller, now)
-    # 첫 각도 116도에서 이미 접기 시작했지만, 기존 categorical 판정은 transition이다.
-    # 약 54ms 뒤 중지까지 bent가 되어 기존 상태 머신이 해제 후보로 잘못 넘어갔다.
+    # 두 손가락 bent를 동반 굽힘 보완으로 클릭 처리하던 이전 기록이다.
+    # 명시적인 두 손가락 접기 해제가 단일 클릭보다 우선한다.
     rows = [
         (0.000, (116.28, 1.14), (168.16, 1.35), ("transition", "extended")),
         (0.054, (89.08, 1.03), (103.20, 1.13), ("bent", "bent")),
@@ -26,11 +26,11 @@ def test_short_flex_with_partial_companion_curl_clicks_once_at_locked_anchor(but
         controller.update(TrackingSample(now[0], (0.8, 0.85), (*states, "bent", "bent"),
                                          metrics=(target, companion, (60, 0.9), (60, 0.9))))
         assert controller.output_position == controller.click_anchor == (500, 400)
-    assert controller.gesture.pose_rule == "target_bend_companion_retained"
-    assert controller.last_click_position == (500, 400)
-    backend.click.assert_called_once_with(button)
-    feed(controller, now, LEFT_CLICK if button == "left" else LEFT, 0.86, 10)
-    backend.click.assert_called_once_with(button)
+    assert controller.gesture.state.name == "UNLOCK_PENDING"
+    feed(controller, now, BENT, 0.86, 10)
+    assert not controller.gesture.holding and controller.click_anchor is None
+    assert controller.last_click_position is None
+    backend.click.assert_not_called()
 
 
 @pytest.mark.parametrize("first,metrics", [

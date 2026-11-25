@@ -103,6 +103,15 @@ class MouseController:
             self.sample_moving = False
             stable_anchor = self.history.anchor(sample.timestamp)
             anchor = stable_anchor or self.history.latest(sample.timestamp)
+            if (anchor is None and self.gesture.state == GestureState.MOVE
+                    and sample.states[:2] == ("extended", "extended")):
+                # 처음부터 두 손가락을 편 손도 현재 검지 위치에서 고정할 수 있다.
+                # 확정된 고정에서는 이 좌표 변환을 호출하지 않는다.
+                anchor = self.map_point(sample.pointer_tip)
+                if anchor is None or not all(math.isfinite(v) for v in anchor):
+                    self._reject_mapping(now)
+                    return
+                anchor = tuple(round(v) for v in anchor)
             middle_observed = sample.metrics is None or sample.metrics[1] is not None
             if not middle_observed and self.gesture.state == GestureState.LOCK_PENDING:
                 # 검지는 보이지만 중지만 잘린 경우, 미확정 고정에 갇히지 않는다.
@@ -112,7 +121,9 @@ class MouseController:
                                         can_lock=anchor is not None and middle_observed, metrics=sample.metrics)
             if event == "lock":
                 self.click_anchor = anchor
-                self.lock_anchor_kind = "stable_display" if stable_anchor is not None else "latest_display"
+                self.lock_anchor_kind = ("stable_display" if stable_anchor is not None
+                                         else "latest_display" if self.history.latest(sample.timestamp) is not None
+                                         else "current_index")
                 self.motion.stop(now, anchor)
                 self.history.clear()
             if not self.gesture.holding and self.click_anchor is not None:

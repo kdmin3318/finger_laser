@@ -238,6 +238,51 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
     assert window.mouse.click_counts == {"left": 1, "right": 1}
 
 
+@pytest.mark.parametrize("mode", ["fingertip", "desktop"])
+@pytest.mark.parametrize("start_with_both", [False, True])
+def test_six_requirements_share_tracking_lock_click_unlock_and_original_ui(embedded_control, mode, start_with_both):
+    import time
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    press(window, Qt.Key.Key_F1 if mode == "fingertip" else Qt.Key.Key_F2)
+    window.mouse.reset()
+    now = [time.perf_counter()]
+    window.mouse.clock = lambda: now[0]
+    def publish(states, tip=(0.4, 0.4), metrics=None, count=10):
+        for _ in range(count):
+            now[0] += 0.04
+            tracker.tip, tracker.tip_time, tracker.active = tip, now[0], states[0] == "extended"
+            tracker.interaction = (now[0], tip, states)
+            tracker.tracking_sample = TrackingSample(*tracker.interaction, metrics=metrics, frame_size=(640, 480))
+            window.tick()
+            position = window.mouse.output_position
+            if position is not None:
+                assert (window.overlay.pos.x() + window.overlay.x(),
+                        window.overlay.pos.y() + window.overlay.y()) == position
+    if not start_with_both:
+        publish(LEFT)
+    publish(RIGHT)
+    anchor = window.mouse.output_position
+    assert window.mouse.gesture.ready and window.mouse.click_anchor == anchor
+    assert anchor == tuple(round(v) for v in window._mouse_point((0.4, 0.4)))
+    publish(LEFT_CLICK, (0.8, 0.8))
+    assert window.mouse.click_counts == {"left": 1, "right": 0}
+    publish(RIGHT, (0.7, 0.7))
+    publish(LEFT, (0.9, 0.9))
+    assert window.mouse.click_counts == {"left": 1, "right": 1}
+    assert window.mouse.output_position == window.mouse.last_click_position == anchor
+    publish(RIGHT)
+    publish(LEFT_CLICK, count=3)  # 먼저 접힌 검지의 클릭 확인이 끝나기 전에 둘 다 접는다.
+    publish(("bent",) * 4, metrics=((108, 1.09), (115, 1.18)))
+    assert window.mouse.click_counts == {"left": 1, "right": 1}
+    assert window.mouse.click_anchor is None and not window.mouse.gesture.holding
+    publish(LEFT, (0.8, 0.7), count=25)
+    assert window.mouse.tracking_state == "tracking" and window.mouse.output_position != anchor
+    assert window.layout().count() == 2 and not window.isFullScreen()
+    assert all(all(isinstance(value, int) for value in call.args)
+               for call in window.mouse.backend.move_to.call_args_list)
+
+
 def test_camera_startup_and_failure_never_cover_desktop_with_empty_fullscreen(monkeypatch, tmp_path):
     from apps import overlay
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")

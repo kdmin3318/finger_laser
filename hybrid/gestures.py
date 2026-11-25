@@ -2,7 +2,7 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v6"
+GESTURE_POLICY = "two_finger_lock_v7"
 
 
 class GestureState(Enum):
@@ -84,12 +84,9 @@ class LockClickGesture:
             # 확인한다. 145도 경계에서 계속 LOCKING에 갇히지 않게 한다.
             return ("extended", "extended", *states[2:])
         if states[:2] == ("bent", "bent"):
-            deep = lambda m: m[0] <= 90 or m[1] <= 1.04
-            if (self.state not in (GestureState.LEFT_PENDING, GestureState.RIGHT_PENDING)
-                    or all(deep(m) for m in metrics[:2])):
-                # 두 손가락 해제가 시작된 뒤에는 부분 굽힘 보완으로 클릭
-                # 후보에 되돌아가지 않는다.
-                return states
+            # 두 손가락 접기는 항상 해제다. 진행 중인 단일 클릭 후보나
+            # 손가락 길이 보완이 이 관측을 한 손가락 접기로 바꾸지 않는다.
+            return states
         def closing(state, measurement):
             return state == "bent" or (state == "transition"
                                       and measurement[0] <= 125 and measurement[1] <= 1.16)
@@ -98,8 +95,7 @@ class LockClickGesture:
             # 펴짐 분류의 최소 길이 비율은 1.06이다. 더 큰 1.10을 요구하면
             # 실제로 펴진 짧은 손가락이나 경계 자세가 클릭 준비를 취소한다.
             return (state == "extended"
-                    or state == "transition" and measurement[0] >= 125 and measurement[1] >= 1.04
-                    or measurement[0] >= 90 and measurement[1] >= 1.10)
+                    or state == "transition" and measurement[0] >= 125 and measurement[1] >= 1.04)
 
         left = closing(states[0], index) and retained(states[1], middle)
         right = closing(states[1], middle) and retained(states[0], index)
@@ -160,9 +156,9 @@ class LockClickGesture:
             if moving:
                 if self.move_since is None:
                     self.move_since = timestamp
-            elif (index == "extended" and middle in ("transition", "extended")
+            elif can_lock and (both or (index == "extended" and middle == "transition"
                   and self.move_since is not None
-                  and timestamp - self.move_since >= self.prepare_time and can_lock):
+                  and timestamp - self.move_since >= self.prepare_time)):
                 self.state = GestureState.LOCK_PENDING
                 self.lock_started = timestamp
                 self.both_since = timestamp if both else None
