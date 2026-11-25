@@ -144,6 +144,17 @@ def test_global_coordinates_include_negative_monitor_origin_and_clamp_edge():
     assert ControlWindow._mouse_point(control, (1, 1)) == (-1, 1179)
 
 
+def test_frame_gap_cancels_unconfirmed_lock_without_leaving_an_anchor():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    feed(controller, now, RIGHT, 0.3, 1)
+    assert controller.click_anchor == (500, 400)
+    feed(controller, now, RIGHT, 0.6, 10)
+    assert not controller.gesture.holding and controller.click_anchor is None
+    feed(controller, now, LEFT_CLICK, 0.9, 10)
+    backend.click.assert_not_called()
+
+
 @pytest.mark.parametrize("button,flags", [("left", (2, 4)), ("right", (8, 16))])
 def test_native_click_uses_down_up_events_and_pointer_sized_struct(button, flags):
     events = click_inputs(button)

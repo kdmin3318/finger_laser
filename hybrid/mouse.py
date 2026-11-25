@@ -75,7 +75,7 @@ class MouseController:
                 self.click_anchor = anchor
                 self.motion.stop(now, anchor)
                 self.history.clear()
-            if event in ("unlock", "cancel_lock"):
+            if not self.gesture.holding and self.click_anchor is not None:
                 self.motion.stop(now, self.click_anchor)
                 self.click_anchor = None
                 self.history.clear()
