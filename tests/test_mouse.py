@@ -34,6 +34,18 @@ def lock_controller(controller, now):
     assert controller.click_anchor == (500, 400)
 
 
+def test_unlock_confirmation_instructs_holding_fold_instead_of_rearming():
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    now[0] = 0.6
+    controller.update((now[0], (0.8, 0.8), BENT))
+    assert controller.gesture.phase == "UNLOCK" and controller.gesture.holding
+    assert "접은 채" in controller.instruction and "펴서 클릭 준비" not in controller.instruction
+    feed(controller, now, BENT, 0.63, 12)
+    assert not controller.gesture.holding and "이동 재개" in controller.instruction
+    backend.click.assert_not_called()
+
+
 @pytest.mark.parametrize("pose,button", [(LEFT_CLICK, "left"), (LEFT, "right")])
 def test_locked_click_uses_anchor_even_if_os_cursor_was_moved(pose, button):
     controller, backend, now = setup_controller()

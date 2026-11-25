@@ -2,7 +2,7 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v5"
+GESTURE_POLICY = "two_finger_lock_v6"
 
 
 class GestureState(Enum):
@@ -19,11 +19,13 @@ class GestureState(Enum):
 
 class LockClickGesture:
     def __init__(self, prepare_time=0.12, lock_time=0.12, click_time=0.20,
-                 unlock_time=0.24, rearm_time=0.12, max_gap=0.25, resume_time=0.12):
+                 unlock_time=0.24, rearm_time=0.12, max_gap=0.25, resume_time=0.12,
+                 lock_timeout=0.8):
         self.prepare_time, self.lock_time = prepare_time, lock_time
         self.click_time, self.unlock_time = click_time, unlock_time
         self.rearm_time, self.max_gap = rearm_time, max_gap
         self.resume_time = resume_time
+        self.lock_timeout = lock_timeout
         self.reset()
 
     def reset(self):
@@ -34,6 +36,7 @@ class LockClickGesture:
         self.resume_frames = 0
         self.target_uncertain = False
         self.ready = False
+        self.lock_started = None
         self.effective_states = None
         self.pose_rule = "categorical"
 
@@ -75,6 +78,18 @@ class LockClickGesture:
                 or not all(math.isfinite(v) for v in m) for m in metrics[:2])):
             return states
         index, middle = metrics[:2]
+        if all(s in ("extended", "transition") and m[0] >= 135 and m[1] >= 1.04
+               for s, m in zip(states[:2], metrics[:2])):
+            # 이미 고정 진입을 시작한 뒤에는 같은 펴짐 유지 기준으로 준비를
+            # 확인한다. 145도 경계에서 계속 LOCKING에 갇히지 않게 한다.
+            return ("extended", "extended", *states[2:])
+        if states[:2] == ("bent", "bent"):
+            deep = lambda m: m[0] <= 90 or m[1] <= 1.04
+            if (self.state not in (GestureState.LEFT_PENDING, GestureState.RIGHT_PENDING)
+                    or all(deep(m) for m in metrics[:2])):
+                # 두 손가락 해제가 시작된 뒤에는 부분 굽힘 보완으로 클릭
+                # 후보에 되돌아가지 않는다.
+                return states
         def closing(state, measurement):
             return state == "bent" or (state == "transition"
                                       and measurement[0] <= 125 and measurement[1] <= 1.16)
@@ -119,8 +134,7 @@ class LockClickGesture:
                 or any(s not in ("extended", "transition", "bent") for s in states[:2])):
             self.missing()
             return None
-        effective = (self._locked_pose(states, metrics)
-                     if self.holding and self.state != GestureState.LOCK_PENDING else states)
+        effective = self._locked_pose(states, metrics) if self.holding else states
         self.effective_states = effective
         self.pose_rule = "target_bend_companion_retained" if effective != states else "categorical"
         states = effective
@@ -130,13 +144,15 @@ class LockClickGesture:
         closed = (index, middle) == ("bent", "bent")
 
         if self.state == GestureState.UNLOCK:
-            if moving:
+            if index == "extended" and middle != "extended":
                 if self.move_since is None:
                     self.move_since, self.resume_frames = timestamp, 1
                 else:
                     self.resume_frames += 1
                 if self.resume_frames >= 3 and timestamp - self.move_since >= self.resume_time:
                     self.state = GestureState.MOVE
+                    # 복귀 확인 시간을 다음 고정의 준비 시간으로 재사용하지 않는다.
+                    self.move_since = timestamp if moving else None
             else:
                 self.move_since, self.resume_frames = None, 0
             return None
@@ -148,6 +164,7 @@ class LockClickGesture:
                   and self.move_since is not None
                   and timestamp - self.move_since >= self.prepare_time and can_lock):
                 self.state = GestureState.LOCK_PENDING
+                self.lock_started = timestamp
                 self.both_since = timestamp if both else None
                 self.pending_frames = 1 if both else 0
                 return "lock"
@@ -155,7 +172,8 @@ class LockClickGesture:
                 self.move_since = None
             return None
         if self.state == GestureState.LOCK_PENDING:
-            if moving or closed or index == "bent":
+            if (moving or closed or index == "bent"
+                    or timestamp - self.lock_started >= self.lock_timeout):
                 self.reset()
                 self.state = GestureState.UNLOCK
                 self.last_time = timestamp

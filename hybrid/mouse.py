@@ -42,14 +42,26 @@ class MouseController:
         self.enabled, self.error = enabled, None
         self.reset()
 
+    def release_lock(self):
+        """검출 상태와 무관한 수동 해제. 다음 유효 이동도 기존 위치에서 이어간다."""
+        anchor = self.output_position
+        self.reset()
+        if anchor is not None:
+            self.motion.stop(self.clock(), anchor)
+            self.output_position = anchor
+        self.tracking_state = "uncertain"
+
     @property
     def instruction(self):
         if self.gesture.state == GestureState.UNLOCK:
             return "검지만 펴서 잠깐 유지하면 이동 재개"
+        if self.gesture.state == GestureState.UNLOCK_PENDING:
+            return "두 손가락을 접은 채 잠깐 유지하면 고정 해제 · F3: 즉시 해제"
         if self.gesture.state == GestureState.LOCK_PENDING:
             return "검지와 중지를 모두 펴서 고정 확정"
         if self.gesture.holding:
-            return "검지만 접기: 좌클릭 / 중지만 접기: 우클릭" if self.gesture.ready else "검지와 중지를 모두 펴서 클릭 준비"
+            return ("검지만 접기: 좌클릭 / 중지만 접기: 우클릭 · 둘 다 접기/F3: 고정 해제"
+                    if self.gesture.ready else "검지와 중지를 모두 펴서 클릭 준비 · F3: 고정 해제")
         return "중지를 추가로 펴서 고정" if self.history.latest(self.last_sample) is not None else "검지만 펴서 이동한 뒤 중지를 추가로 펴세요"
 
     def update(self, sample, allowed=True):

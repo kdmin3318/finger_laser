@@ -62,6 +62,8 @@ def replay(path):
                 camera_samples.clear()
                 continue
             if row["event"] != "frame" or row.get("mouse") is None:
+                if row["event"] == "pointer_lock_released":
+                    controller.release_lock()
                 if row["event"] in ("display_changed", "mapping_mode_changed"):
                     controller.reset()
                     controller.last_click_position = None

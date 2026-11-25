@@ -159,3 +159,49 @@ def test_unlock_requires_stable_move_pose_and_does_not_resume_on_single_frame():
     assert gesture.phase == "UNLOCK"
     feed(gesture, LEFT, 1.14, 4)
     assert gesture.phase == "MOVE"
+
+
+def test_lock_can_confirm_and_rearm_on_stable_nearly_straight_observations():
+    gesture = LockClickGesture()
+    feed(gesture, LEFT, 0, 10)
+    assert gesture.update(("extended", "transition", "bent", "bent"), 0.3, can_lock=True) == "lock"
+    near = ("transition", "transition", "bent", "bent")
+    for i in range(10):
+        gesture.update(near, 0.33 + i * 0.03, metrics=((140, 1.05), (139, 1.05)))
+    assert gesture.state == GestureState.LOCKED and gesture.ready
+    assert "left" in feed(gesture, LEFT_CLICK, 0.63, 10)
+    for i in range(10):
+        gesture.update(near, 0.93 + i * 0.03, metrics=((140, 1.05), (139, 1.05)))
+    assert gesture.ready
+    assert "right" in feed(gesture, LEFT, 1.23, 10)
+
+
+def test_unconfirmed_lock_times_out_and_recovers_with_partially_folded_middle():
+    gesture = LockClickGesture()
+    feed(gesture, LEFT, 0, 10)
+    transition = ("extended", "transition", "bent", "bent")
+    assert gesture.update(transition, 0.3, can_lock=True) == "lock"
+    events = feed(gesture, transition, 0.33, 29)
+    assert "cancel_lock" in events
+    feed(gesture, transition, 1.20, 10)
+    assert gesture.state == GestureState.MOVE and not gesture.holding
+
+
+def test_both_bent_unlock_has_priority_over_partial_companion_click_correction():
+    gesture = locked_gesture()
+    events = [gesture.update(BENT, 0.6 + i * 0.03,
+                            metrics=((108, 1.09), (115, 1.18))) for i in range(14)]
+    assert [event for event in events if event] == ["unlock"]
+    assert gesture.state == GestureState.UNLOCK
+    feed(gesture, ("extended", "transition", "bent", "bent"), 1.02, 10)
+    assert gesture.state == GestureState.MOVE
+
+
+def test_deep_simultaneous_bend_cancels_click_and_unlock_stays_pending():
+    gesture = locked_gesture()
+    feed(gesture, LEFT_CLICK, 0.6, 3)
+    assert gesture.update(BENT, 0.69, metrics=((85, 1.0), (89, 1.13))) is None
+    assert gesture.state == GestureState.UNLOCK_PENDING
+    events = [gesture.update(BENT, 0.72 + i * 0.03,
+                            metrics=((108, 1.09), (115, 1.18))) for i in range(14)]
+    assert [event for event in events if event] == ["unlock"]

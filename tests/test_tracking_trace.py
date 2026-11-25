@@ -36,7 +36,7 @@ def test_recorded_lock_and_click_replay_same_fixed_coordinate_without_os_input(t
     assert result["clicks"] == [dict(button=button, screen=(500, 400)) for button in (mode, opposite, mode)]
     data = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert data[0]["context"]["screen_dpr"] == 2
-    assert data[0]["schema"] == 2 and data[0]["context"]["gesture_policy"] == "two_finger_lock_v5"
+    assert data[0]["schema"] == 2 and data[0]["context"]["gesture_policy"] == "two_finger_lock_v6"
     assert data[-1]["mouse"]["anchor"] is None
     assert data[-1]["mouse"]["gesture_state"] == "UNLOCK"
     assert all(row["mouse"]["screen"] == [500, 400] for row in data[1:])
@@ -99,3 +99,21 @@ def test_replay_does_not_compare_coordinates_from_different_dpi_planes(tmp_path,
     result = replay(path)
     assert result["final_screen"] == (1440, 900)
     assert result["max_output_step"] == 0  # 중앙점은 물리적으로 같고 논리 좌표만 달라졌다.
+
+
+def test_replay_manual_unlock_discards_prepared_click_and_can_lock_again(tmp_path):
+    path = tmp_path / "manual_unlock.jsonl"
+    trace = TrackingTrace(path, {})
+    mapping = dict(roi=(0, 0, 1, 1), geometry=(0, 0, 1001, 801), homography=None)
+    poses = [LEFT] * 10 + [RIGHT] * 10 + [LEFT_CLICK] * 15 + [LEFT] * 10 + [RIGHT] * 10 + [LEFT_CLICK] * 15
+    for i, pose in enumerate(poses):
+        if i == 20:
+            trace.write(dict(event="pointer_lock_released"))
+        timestamp = i * 0.04
+        trace.write(dict(event="frame", now=timestamp,
+                         sample=TrackingSample(timestamp, (0.5, 0.5), pose), mapping=mapping,
+                         allowed=True, mouse=dict(enabled=True)))
+    trace.close()
+    result = replay(path)
+    assert result["clicks"] == [dict(button="left", screen=(500, 400))]
+    assert result["os_input"] is False
