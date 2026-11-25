@@ -63,8 +63,15 @@ class MouseController:
             age = now - sample.timestamp
             self.sample_age_ms = age * 1000
             fresh_tip = 0 <= age <= self.stale_after and normalized_point(sample.pointer_tip)
+            locked_pose = (self.gesture.holding and self.gesture.state != GestureState.LOCK_PENDING
+                           and sample.status == "pose_only" and sample.source == "held"
+                           and sample.rejection == "isolated_tip_jump"
+                           and normalized_point(sample.raw_mediapipe)
+                           and sample.metrics is not None and len(sample.metrics) >= 2
+                           and all(m is not None and len(m) == 2 and all(math.isfinite(v) for v in m)
+                                   for m in sample.metrics[:2]))
             if (not fresh_tip or sample.states is None or len(sample.states) != 4
-                    or sample.status != "tracked"):
+                    or sample.status != "tracked" and not locked_pose):
                 self._missing(sample, now, fresh_tip)
                 self._render(now)
                 return

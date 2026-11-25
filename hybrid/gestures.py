@@ -2,7 +2,7 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v4"
+GESTURE_POLICY = "two_finger_lock_v5"
 
 
 class GestureState(Enum):

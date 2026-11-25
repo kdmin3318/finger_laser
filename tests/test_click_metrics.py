@@ -109,3 +109,33 @@ def test_actually_closing_companion_cancels_click_even_with_new_tolerance(button
         controller.update(TrackingSample(now[0], (0.9, 0.95), (*states, "bent", "bent"),
                                         metrics=(*metrics, (60, 0.9), (60, 0.9))))
     backend.click.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", ["missing_landmarks", "stale", "invalid_raw", "missing_metrics"])
+def test_pose_only_path_cannot_bypass_missing_or_invalid_hand_observations(invalid):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    for i in range(16):
+        now[0] = 0.6 + i * 0.03
+        controller.update(TrackingSample(
+            now[0] - (0.3 if invalid == "stale" else 0), (0.5, 0.5), LEFT_CLICK,
+            source="held", status="coasting" if invalid == "missing_landmarks" else "pose_only",
+            metrics=None if invalid == "missing_metrics" else ((95, 1.0), (160, 1.3), (60, 0.9), (60, 0.9)),
+            raw_mediapipe=None if invalid == "invalid_raw" else (0.8, 0.8),
+            rejection="missing_landmarks" if invalid == "missing_landmarks" else "isolated_tip_jump"))
+    backend.click.assert_not_called()
+    assert controller.output_position == controller.click_anchor == (500, 400)
+
+
+def test_valid_pose_without_valid_cursor_cannot_start_lock_or_move_in_move_mode():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    before = controller.output_position
+    for i in range(16):
+        now[0] = 0.3 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.9, 0.9), RIGHT,
+            source="held", status="pose_only", metrics=((160, 1.3), (160, 1.3), (60, 0.9), (60, 0.9)),
+            raw_mediapipe=(0.9, 0.9), rejection="isolated_tip_jump"))
+    assert not controller.gesture.holding and controller.click_anchor is None
+    assert controller.output_position == before
+    backend.click.assert_not_called()

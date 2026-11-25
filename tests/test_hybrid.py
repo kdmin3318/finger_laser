@@ -288,7 +288,8 @@ def test_two_hundred_ms_landmark_gap_holds_index_without_inventing_finger_states
 
 
 @pytest.mark.parametrize("button", ["left", "right"])
-def test_real_landmark_metrics_allow_middle_lock_and_click_with_pose_jitter(monkeypatch, button):
+@pytest.mark.parametrize("reject_cursor", [False, True])
+def test_real_landmark_metrics_allow_middle_lock_and_click_with_pose_jitter(monkeypatch, button, reject_cursor):
     import math
     from hybrid.tracking import TrackingSample
     from tests.test_mouse import setup_controller
@@ -311,7 +312,8 @@ def test_real_landmark_metrics_allow_middle_lock_and_click_with_pose_jitter(monk
         mp.detect.return_value = Detection(tip=(points[8].x, points[8].y), fingers=1)
         out = detector.detect(frame)
         controller.update(TrackingSample(now[0], out.tip, out.finger_states, out.source,
-                                        out.tracking_state, metrics=out.finger_metrics))
+                                        out.tracking_state, metrics=out.finger_metrics,
+                                        raw_mediapipe=out.raw_mediapipe, rejection=out.rejection))
         now[0] += 0.03
         return out
 
@@ -322,7 +324,14 @@ def test_real_landmark_metrics_allow_middle_lock_and_click_with_pose_jitter(monk
         out = publish(180, 146 if i % 2 == 0 else 139)
         assert out.finger_states[1] == "extended"
     assert controller.gesture.ready and controller.click_anchor == anchor
+    if reject_cursor:
+        # 좌표 필터가 거절해도 현재 프레임의 유효한 관절 관측은 보존한다.
+        monkeypatch.setattr(detector.index_tracker, "update", lambda *args, **kwargs: None)
     for i in range(20):
-        publish(110 if i % 3 == 0 else 120, 139) if button == "left" else publish(180, 110 if i % 3 == 0 else 120)
+        out = publish(110 if i % 3 == 0 else 120, 139) if button == "left" else publish(180, 110 if i % 3 == 0 else 120)
+        if reject_cursor:
+            assert out.tracking_state == "pose_only" and out.finger_states is not None
+            assert out.landmarks is not None and out.rejection == "isolated_tip_jump"
+        assert controller.output_position == anchor
     backend.click.assert_called_once_with(button)
     assert controller.last_click_position == anchor

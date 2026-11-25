@@ -169,10 +169,13 @@ class HybridDetector(ClassicDetector):
         out.fused_tip = proposed
         out.tip = self.index_tracker.update(proposed, now, allow_jump=coherent)
         if out.tip is None:
-            # 단발성 좌표 이상은 추적 손실로 취급하지 않는다. 클릭에는 사용하지 않는다.
-            held = HybridDetection(**vars(classic), source="held", fused_tip=proposed,
-                                   rejection="isolated_tip_jump")
-            return self._missing(held, classic, now)
+            # 이동 좌표 거절과 손 검출 실패는 다르다. 현재 프레임에서 검증한
+            # 관절/굽힘은 보존하되, 위치는 마지막 정상 검지에서 움직이지 않는다.
+            # 마우스는 확정된 고정 상태에서만 이 관측을 클릭 판정에 사용한다.
+            out.tip = self.last_tip
+            out.source, out.tracking_state = "held", "pose_only"
+            out.rejection = "isolated_tip_jump"
+            return out
         self.last_tip, self.last_landmark_time = out.tip, now
         self.last_observed_time = now
         self.last_landmarks = snapshot
