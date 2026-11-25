@@ -101,6 +101,8 @@ class Tracker(threading.Thread):
         self.camera_ready = False
         self.preview_details = preview_details
         self.want_background = False
+        self.hand_cutout = None
+        self.want_hand = False
 
     def run(self):
         cap = None
@@ -134,6 +136,10 @@ class Tracker(threading.Thread):
                 now = time.perf_counter()
                 preview = (self._draw_preview(frame, out, classic and self.preview_details)
                            if self.want_preview or self.want_background else None)
+                hand = None
+                if self.want_hand and getattr(out, "landmarks", None) is not None:
+                    from hybrid.hand_cutout import make_hand_cutout
+                    hand = make_hand_cutout(frame, out.landmarks, captured_at, getattr(self.detector, "skin", None))
                 published_at = time.perf_counter()
                 frame_times.append(published_at)
                 fps = ((len(frame_times) - 1) / max(published_at - frame_times[0], 1e-6)
@@ -147,6 +153,7 @@ class Tracker(threading.Thread):
                     self.active, self.fingers = out.active, out.fingers
                     self.fps = fps
                     self.preview = preview
+                    self.hand_cutout = hand
                     self.camera_ready = camera_ready
                     self.interaction = (captured_at, out.tip, getattr(out, "finger_states", None))
                     self.tracking_sample = TrackingSample(*self.interaction,
@@ -256,6 +263,11 @@ class Tracker(threading.Thread):
             return (self.tip, self.tip_time, self.active, self.preview, self.fps,
                     self._tracking_sample_unlocked())
 
+    def latest_render_bundle(self):
+        with self.lock:
+            return (self.tip, self.tip_time, self.active, self.preview, self.fps,
+                    self._tracking_sample_unlocked(), self.hand_cutout)
+
     def latest_debug(self):
         with self.lock:
             return self.debug_info
@@ -321,6 +333,30 @@ class LaserOverlay(QWidget):
         self.last_t = time.perf_counter()
         self.dirty = None                # 직전에 그린 영역(지울 때 필요)
         self.calib_view = None           # 캘리브레이션 중이면 표적/진행 상태(dict)
+        self.hand_cutout = self.hand_image = None
+
+    def set_hand(self, hand):
+        if hand is self.hand_cutout:
+            return
+        previous = self._hand_bounds()
+        self.hand_cutout = hand
+        self.hand_image = None
+        if hand is not None:
+            rgba = hand.rgba
+            self.hand_image = QImage(rgba.data, rgba.shape[1], rgba.shape[0], rgba.strides[0],
+                                     QImage.Format.Format_RGBA8888)
+        if previous is not None:
+            self.update(previous)
+
+    def _hand_rect(self):
+        if self.hand_cutout is None or self.pos is None:
+            return None
+        from hybrid.hand_cutout import hand_rect
+        return QRectF(*hand_rect(self.hand_cutout, (self.pos.x(), self.pos.y()), (self.width(), self.height())))
+
+    def _hand_bounds(self):
+        rect = self._hand_rect()
+        return rect.toAlignedRect().adjusted(-2, -2, 2, 2) if rect is not None else None
 
     def step(self, target, visible, immediate=False):
         """렌더 타이머마다 호출. target 쪽으로 부드럽게 이동하고 페이드를 갱신한다."""
@@ -361,8 +397,10 @@ class LaserOverlay(QWidget):
         xs = [p.x() for p in self.trail] + [self.pos.x()]
         ys = [p.y() for p in self.trail] + [self.pos.y()]
         m = GLOW_RADIUS * 1.1 + 4
-        return QRect(int(min(xs) - m), int(min(ys) - m),
+        rect = QRect(int(min(xs) - m), int(min(ys) - m),
                      int(max(xs) - min(xs) + 2 * m), int(max(ys) - min(ys) + 2 * m))
+        hand = self._hand_bounds()
+        return rect.united(hand) if hand is not None else rect
 
     def paintEvent(self, _):
         if self.calib_view is not None:
@@ -375,6 +413,9 @@ class LaserOverlay(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.hand_image is not None:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawImage(self._hand_rect(), self.hand_image)
         p.setPen(Qt.PenStyle.NoPen)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)  # 빛이 겹치면 더 밝게
 
@@ -474,6 +515,7 @@ class ControlWindow(QWidget):
         self.allow_roi_edges = allow_roi_edges
         self.camera_background = camera_background
         self.preview_alignment = (camera_background is not None if preview_alignment is None else preview_alignment)
+        tracker.want_hand = mouse_backend is not None and not self.preview_alignment
         self._calibration_restore_alignment = False
         self._background_ready = False
         self._camera_wait_started = time.perf_counter()
@@ -508,7 +550,7 @@ class ControlWindow(QWidget):
         self.last_debug_print = 0.0
         if mouse_backend is not None:
             from hybrid.mouse import MouseController
-            self.mouse = MouseController(mouse_backend, self._mouse_point, direct=self.preview_alignment)
+            self.mouse = MouseController(mouse_backend, self._mouse_point, direct=camera_background is not None)
         self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색" if classic else "")
@@ -543,13 +585,14 @@ class ControlWindow(QWidget):
     def tick(self):
         self._sync_display_context()
         if self.tracker.error:
+            self.overlay.set_hand(None)
             if self.mouse is not None:
                 self.mouse.reset()
             self.status.setText(f"에러: {self.tracker.error}")
             if self.camera_background is not None:
                 self._show_camera_problem(f"카메라 오류: {self.tracker.error}\nq: 종료")
             return
-        tip, tip_time, active, preview, fps, sample = self.tracker.latest_bundle()
+        tip, tip_time, active, preview, fps, sample, hand = self.tracker.latest_render_bundle()
         self.mapping_camera_size = sample.frame_size
         if self.camera_background is not None:
             if preview is None or not self.tracker.camera_ready:
@@ -592,6 +635,11 @@ class ControlWindow(QWidget):
             visible = position is not None and self.mouse.tracking_state not in ("lost", "idle")
             geo = self.overlay.geometry()
             self.target = QPointF(position[0] - geo.x(), position[1] - geo.y()) if visible else None
+        show_hand = (shared_mouse and not self.preview_alignment and visible and self.overlay.enabled
+                     and self.cal is None and hand is not None and hand.timestamp == sample.timestamp
+                     and sample.status in ("tracked", "pose_only")
+                     and self.mouse.sample_age_ms is not None and 0 <= self.mouse.sample_age_ms <= 250)
+        self.overlay.set_hand(hand if show_hand else None)
         self.overlay.step(self.target, visible, immediate=shared_mouse)
         if self.camera_background is not None:
             pos = self.overlay.pos
@@ -686,6 +734,7 @@ class ControlWindow(QWidget):
         if self.mouse is not None:
             self.mouse.reset()
         self.camera_background.hide()
+        self.overlay.set_hand(None)
         self.camera_background.set_pointer(None, False)
         self.overlay.hide()
         self.status.setText(message)
@@ -763,18 +812,20 @@ class ControlWindow(QWidget):
         if self.camera_background is None or self.preview_alignment == enabled:
             return
         self.preview_alignment = enabled
+        self.tracker.want_hand = not enabled
         if not enabled and tuple(self.roi) == (0, 0, 1, 1):
             self.roi = DEFAULT_MOUSE_ROI
             self.allow_roi_edges = True
             self.tracker.roi = self.roi
         if self.mouse is not None:
             self.mouse.reset()
-            self.mouse.motion.direct = enabled
+            self.mouse.motion.direct = True
         self.euro.reset()
         self.last_sample_t = self.target = None
         self.overlay.pos = None
         self.overlay.trail.clear()
         self.overlay.alpha = 0.0
+        self.overlay.set_hand(None)
         self.camera_background.set_pointer(None, False)
         self.overlay.setVisible(not enabled)
         if enabled:

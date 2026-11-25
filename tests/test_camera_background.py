@@ -135,7 +135,7 @@ def test_original_c_key_opens_nine_targets_and_escape_restores_fingertip_view(em
     press(window, Qt.Key.Key_C)
     assert window.cal is not None and len(window.cal["targets"]) == 9
     assert window.overlay.calib_view is not None and window.overlay.isVisible()
-    assert not window.preview_alignment and not window.mouse.motion.direct
+    assert not window.preview_alignment and window.mouse.motion.direct
     assert window.mouse.output_position is None and window.mouse.click_anchor is None
     window.tick()
     window.mouse.backend.click.assert_not_called()
@@ -210,7 +210,7 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
     assert window.preview_alignment and window.mouse.motion.direct
     press(window, Qt.Key.Key_F2)
     press(window, Qt.Key.Key_F2)
-    assert not window.preview_alignment and not window.mouse.motion.direct
+    assert not window.preview_alignment and window.mouse.motion.direct
     publish(LEFT)
     anchor = window.mouse.output_position
     near = ("transition", "transition", "bent", "bent")
@@ -234,7 +234,7 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
     assert not window.mouse.gesture.holding and window.mouse.output_position == before
     publish(LEFT, tip=(0.2, 0.3), count=2)
     assert window.mouse.output_position != before
-    assert max(abs(a - b) for a, b in zip(before, window.mouse.output_position)) <= 110
+    assert window.mouse.output_position == tuple(round(v) for v in window._mouse_point((0.2, 0.3)))
     assert window.mouse.click_counts == {"left": 1, "right": 1}
 
 
@@ -366,3 +366,75 @@ def test_camera_view_paints_hud_and_keeps_keyboard_and_close_controls(monkeypatc
     closed.assert_called_once()
     background.deleteLater()
     app.processEvents()
+
+
+def test_desktop_cutout_follows_cursor_and_lock_anchor_without_covering_ui(embedded_control):
+    import time
+    from PySide6.QtCore import Qt
+    from hybrid.hand_cutout import make_hand_cutout
+    from tests.test_hand_cutout import hand_landmarks
+    window, tracker, saved = embedded_control
+    press(window, Qt.Key.Key_F2)
+    assert tracker.want_hand and window.mouse.motion.direct
+    now = [time.perf_counter()]
+    window.mouse.clock = lambda: now[0]
+    frame = np.full((480, 640, 3), (80, 130, 190), np.uint8)
+    def publish(states=LEFT, tip=(.42, .15), count=1, status="tracked", hand_age=0):
+        for _ in range(count):
+            now[0] += .04
+            points = tuple((x + tip[0] - .42, y + tip[1] - .15, z) for x, y, z in hand_landmarks())
+            tracker.hand_cutout = make_hand_cutout(frame, points, now[0] - hand_age)
+            tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
+            tracker.interaction = (now[0], tip, states)
+            tracker.tracking_sample = TrackingSample(*tracker.interaction, status=status, frame_size=(640, 480))
+            window.tick()
+    def assert_aligned():
+        hand = window.overlay.hand_cutout
+        assert hand is tracker.hand_cutout and hand is not None
+        rect = window.overlay._hand_rect()
+        scale = rect.width() / hand.rgba.shape[1]
+        painted_tip = (rect.x() + hand.tip[0] * scale + window.overlay.x(),
+                       rect.y() + hand.tip[1] * scale + window.overlay.y())
+        assert painted_tip == pytest.approx(window.mouse.output_position)
+        assert window.overlay.isVisible()
+    for tip in ((.3, .2), (.5, .2), (.4, .15)):
+        publish(tip=tip, count=6)
+        assert_aligned()
+        assert window.mouse.output_position == tuple(round(v) for v in window._mouse_point(tip))
+    publish(RIGHT, count=10)
+    anchor = window.mouse.output_position
+    publish(LEFT_CLICK, tip=(.55, .2), count=10)
+    assert_aligned()
+    assert window.mouse.output_position == window.mouse.last_click_position == anchor
+    assert window.mouse.click_counts == {"left": 1, "right": 0}
+    publish(RIGHT, count=10)
+    publish(LEFT, tip=(.3, .2), count=10)
+    assert_aligned()
+    assert window.mouse.click_counts == {"left": 1, "right": 1}
+    publish(("bent",) * 4, count=10)
+    publish(LEFT, tip=(.55, .2), count=10)
+    assert_aligned()
+    assert window.mouse.output_position != anchor
+    press(window, Qt.Key.Key_P)
+    publish()
+    assert_aligned()  # 숨긴 미리보기와 무관하게 바탕화면에서 계속 작동한다.
+    window.showMinimized()
+    QApplication.instance().processEvents()
+    publish(tip=(.5, .2))
+    assert window.isMinimized()
+    assert_aligned()
+    window.showNormal()
+    QApplication.instance().processEvents()
+    publish(hand_age=.1)
+    assert window.overlay.hand_cutout is None  # 다른 프레임의 손 영상을 합성하지 않는다.
+    publish(status="lost")
+    assert window.overlay.hand_cutout is None
+    press(window, Qt.Key.Key_F1)
+    assert not tracker.want_hand and window.overlay.hand_cutout is None
+    press(window, Qt.Key.Key_F2)
+    publish()
+    assert_aligned()
+    press(window, Qt.Key.Key_C)
+    publish()
+    assert window.overlay.hand_cutout is None and window.overlay.calib_view is not None
+    assert window.layout().count() == 2
