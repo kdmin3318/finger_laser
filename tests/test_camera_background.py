@@ -166,10 +166,10 @@ def test_original_calibration_save_clear_and_view_switch_preserve_mapping(embedd
     center = ((x0 + x1) / 2, (y0 + y1) / 2)
     assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
     previous = saved.read_bytes()
-    press(window, Qt.Key.Key_F4)
+    press(window, Qt.Key.Key_3)
     assert window.preview_alignment and window.homography is not None
     assert window._mapping_context()["homography"] is None
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     assert not window.preview_alignment and window.homography is not None
     assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
     assert saved.read_bytes() == previous
@@ -205,14 +205,14 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
             tracker.interaction = (now[0], tip, states)
             tracker.tracking_sample = TrackingSample(*tracker.interaction, metrics=metrics, frame_size=(640, 480))
             window.tick()
-    press(window, Qt.Key.Key_F4)
-    press(window, Qt.Key.Key_F4)
+    press(window, Qt.Key.Key_3)
+    press(window, Qt.Key.Key_3)
     assert window.preview_alignment and window.mouse.motion.direct
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     assert not window.preview_alignment and window.mouse.motion.direct
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     assert window.preview_alignment and window.overlay.hand_cutout is None
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     assert not window.preview_alignment and window.mouse.motion.direct
     publish(LEFT)
     anchor = window.mouse.output_position
@@ -233,7 +233,7 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
     publish(RIGHT)
     assert window.mouse.gesture.holding
     before = window.mouse.output_position
-    press(window, Qt.Key.Key_F3)
+    press(window, Qt.Key.Key_2)
     assert not window.mouse.gesture.holding and window.mouse.output_position == before
     publish(LEFT, tip=(0.2, 0.3), count=2)
     assert window.mouse.output_position != before
@@ -247,7 +247,7 @@ def test_six_requirements_share_tracking_lock_click_unlock_and_original_ui(embed
     import time
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
-    press(window, Qt.Key.Key_F4 if mode == "fingertip" else Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_3 if mode == "fingertip" else Qt.Key.Key_1)
     window.mouse.reset()
     now = [time.perf_counter()]
     window.mouse.clock = lambda: now[0]
@@ -377,7 +377,7 @@ def test_desktop_cutout_follows_cursor_and_lock_anchor_without_covering_ui(embed
     from hybrid.hand_cutout import make_hand_cutout
     from tests.test_hand_cutout import hand_landmarks
     window, tracker, saved = embedded_control
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     assert tracker.want_hand and window.mouse.motion.direct
     now = [time.perf_counter()]
     window.mouse.clock = lambda: now[0]
@@ -432,9 +432,9 @@ def test_desktop_cutout_follows_cursor_and_lock_anchor_without_covering_ui(embed
     assert window.overlay.hand_cutout is None  # 다른 프레임의 손 영상을 합성하지 않는다.
     publish(status="lost")
     assert window.overlay.hand_cutout is None
-    press(window, Qt.Key.Key_F4)
+    press(window, Qt.Key.Key_3)
     assert not tracker.want_hand and window.overlay.hand_cutout is None
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     publish()
     assert_aligned()
     press(window, Qt.Key.Key_C)
@@ -450,7 +450,7 @@ def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_co
     import time
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
-    press(window, Qt.Key.Key_F4 if mode == "fingertip" else Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_3 if mode == "fingertip" else Qt.Key.Key_1)
     now = [time.perf_counter()]
     window.mouse.clock = lambda: now[0]
     def publish(states):
@@ -480,14 +480,14 @@ def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_co
     window.mouse.backend.click.assert_called_once_with(button)
 
 
-def test_global_f2_exit_restores_preview_and_releases_hotkey(embedded_control):
+def test_global_number_1_exit_restores_preview_and_releases_hotkey(embedded_control):
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
     hotkey = Mock()
     hotkey.set_enabled.return_value = True
     hotkey.matches.return_value = True
     window.desktop_exit_hotkey = hotkey
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     assert not window.preview_alignment
     hotkey.set_enabled.assert_called_with(True)
     window.showMinimized()
@@ -500,7 +500,7 @@ def test_global_f2_exit_restores_preview_and_releases_hotkey(embedded_control):
     window.desktop_exit_hotkey = None
 
 
-def test_global_f4_reveals_preview_without_help_or_new_ui(embedded_control):
+def test_global_number_3_reveals_preview_without_help_or_new_ui(embedded_control):
     window, tracker, saved = embedded_control
     hotkey = Mock()
     hotkey.matches.return_value = True
@@ -509,7 +509,7 @@ def test_global_f4_reveals_preview_without_help_or_new_ui(embedded_control):
     QApplication.instance().processEvents()
     assert window.nativeEvent(b"windows_generic_MSG", 123) == (True, 0)
     assert window.preview_alignment and not window.isMinimized()
-    assert "F4" in window.windowTitle() and "F1" not in window.windowTitle()
+    assert "3" in window.windowTitle() and "F1" not in window.windowTitle()
     assert window.layout().count() == 2
     window.preview_hotkey = None
 
@@ -518,7 +518,7 @@ def test_desktop_click_error_keeps_native_movement_path_active(embedded_control)
     import time
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
-    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_1)
     now = [time.perf_counter()]
     window.mouse.clock = lambda: now[0]
     def publish(states, tip=(.5, .5), count=10):

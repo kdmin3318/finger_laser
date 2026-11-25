@@ -1,11 +1,11 @@
-"""바탕화면 모드 중 F2 해제를 위한 Windows 단축키. 종료 시 등록을 해제한다."""
+"""숫자 1 바탕화면 해제, 숫자 3 손끝 일치 Windows 단축키. 종료 시 등록 해제."""
 import ctypes
 from ctypes import wintypes
 
 
 class DesktopExitHotkey:
     ID = 0x4F32
-    KEY = 0x71
+    KEY = 0x31  # 숫자열 1
     WM_HOTKEY = 0x0312
 
     def __init__(self, hwnd, user32=None):
@@ -37,4 +37,4 @@ class DesktopExitHotkey:
 
 class PreviewHotkey(DesktopExitHotkey):
     ID = 0x4F34
-    KEY = 0x73  # VK_F4
+    KEY = 0x33  # 숫자열 3
