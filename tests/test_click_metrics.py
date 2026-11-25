@@ -76,6 +76,25 @@ def test_partial_bends_cannot_create_a_click_in_move_mode():
 
 
 @pytest.mark.parametrize("button", ["left", "right"])
+def test_transition_metrics_never_predict_click_but_first_actual_bent_clicks(button):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    for i in range(10):
+        states = ("transition", "extended")
+        metrics = ((120, 1.14), (170, 1.35))
+        if button == "right":
+            states, metrics = states[::-1], metrics[::-1]
+        now[0] = .6 + i * .03
+        controller.update(TrackingSample(now[0], (.8, .8), (*states, "bent", "bent"),
+            metrics=(*metrics, (60, .9), (60, .9))))
+    backend.click.assert_not_called()
+    now[0] = .9
+    controller.update((.9, (.8, .8), LEFT_CLICK if button == "left" else LEFT))
+    backend.click.assert_called_once_with(button)
+    assert controller.last_click_position == controller.output_position == (500, 400)
+
+
+@pytest.mark.parametrize("button", ["left", "right"])
 @pytest.mark.parametrize("target", [(100, 1.0), (110, 1.20), (150, 1.01)])
 def test_confirmed_bent_target_clicks_when_companion_fluctuates_near_extended(button, target):
     controller, backend, now = setup_controller()
@@ -97,7 +116,7 @@ def test_confirmed_bent_target_clicks_when_companion_fluctuates_near_extended(bu
 
 
 @pytest.mark.parametrize("button", ["left", "right"])
-def test_actually_closing_companion_cancels_click_even_with_new_tolerance(button):
+def test_bent_click_does_not_wait_for_valid_companion_transition_to_become_extended(button):
     controller, backend, now = setup_controller()
     lock_controller(controller, now)
     for i in range(14):
@@ -108,7 +127,7 @@ def test_actually_closing_companion_cancels_click_even_with_new_tolerance(button
         now[0] = 0.6 + i * 0.03
         controller.update(TrackingSample(now[0], (0.9, 0.95), (*states, "bent", "bent"),
                                         metrics=(*metrics, (60, 0.9), (60, 0.9))))
-    backend.click.assert_not_called()
+    backend.click.assert_called_once_with(button)
 
 
 @pytest.mark.parametrize("invalid", ["missing_landmarks", "stale", "invalid_raw", "missing_metrics"])

@@ -2,15 +2,13 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v7"
+GESTURE_POLICY = "two_finger_lock_v8"
 
 
 class GestureState(Enum):
     MOVE = auto()
     LOCK_PENDING = auto()
     LOCKED = auto()
-    LEFT_PENDING = auto()
-    RIGHT_PENDING = auto()
     LEFT_CLICK = auto()
     RIGHT_CLICK = auto()
     UNLOCK_PENDING = auto()
@@ -18,11 +16,11 @@ class GestureState(Enum):
 
 
 class LockClickGesture:
-    def __init__(self, prepare_time=0.12, lock_time=0.12, click_time=0.20,
+    def __init__(self, prepare_time=0.12, lock_time=0.12,
                  unlock_time=0.24, rearm_time=0.12, max_gap=0.25, resume_time=0.12,
                  lock_timeout=0.8):
         self.prepare_time, self.lock_time = prepare_time, lock_time
-        self.click_time, self.unlock_time = click_time, unlock_time
+        self.unlock_time = unlock_time
         self.rearm_time, self.max_gap = rearm_time, max_gap
         self.resume_time = resume_time
         self.lock_timeout = lock_timeout
@@ -31,10 +29,9 @@ class LockClickGesture:
     def reset(self):
         self.state = GestureState.MOVE
         self.last_time = self.move_since = self.both_since = None
-        self.pending_since = self.last_certain = None
+        self.pending_since = None
         self.pending_frames = 0
         self.resume_frames = 0
-        self.target_uncertain = False
         self.ready = False
         self.lock_started = None
         self.effective_states = None
@@ -65,19 +62,17 @@ class LockClickGesture:
         elif self.holding:
             self.state = GestureState.LOCKED
         self.ready = False
-        self.move_since = self.both_since = self.pending_since = self.last_certain = None
+        self.move_since = self.both_since = self.pending_since = None
         self.pending_frames = 0
         self.resume_frames = 0
-        self.target_uncertain = False
         self.effective_states = None
         self.pose_rule = "missing"
 
     def _locked_pose(self, states, metrics):
-        """고정 후에만 초기 굽힘과 다른 손가락의 부분 동반 굽힘을 구분한다."""
+        """실제 bent는 유지하고, 다른 손가락의 유효한 transition만 보완한다."""
         if (metrics is None or len(metrics) < 2 or any(m is None or len(m) != 2
                 or not all(math.isfinite(v) for v in m) for m in metrics[:2])):
             return states
-        index, middle = metrics[:2]
         if all(s in ("extended", "transition") and m[0] >= 135 and m[1] >= 1.04
                for s, m in zip(states[:2], metrics[:2])):
             # 이미 고정 진입을 시작한 뒤에는 같은 펴짐 유지 기준으로 준비를
@@ -87,21 +82,10 @@ class LockClickGesture:
             # 두 손가락 접기는 항상 해제다. 진행 중인 단일 클릭 후보나
             # 손가락 길이 보완이 이 관측을 한 손가락 접기로 바꾸지 않는다.
             return states
-        def closing(state, measurement):
-            return state == "bent" or (state == "transition"
-                                      and measurement[0] <= 125 and measurement[1] <= 1.16)
-
-        def retained(state, measurement):
-            # 펴짐 분류의 최소 길이 비율은 1.06이다. 더 큰 1.10을 요구하면
-            # 실제로 펴진 짧은 손가락이나 경계 자세가 클릭 준비를 취소한다.
-            return (state == "extended"
-                    or state == "transition" and measurement[0] >= 125 and measurement[1] >= 1.04)
-
-        left = closing(states[0], index) and retained(states[1], middle)
-        right = closing(states[1], middle) and retained(states[0], index)
-        if left and right:
-            # 누가 먼저 접혔는지 모호하면 새 클릭 방향을 추정하지 않는다.
-            left, right = self.state == GestureState.LEFT_PENDING, self.state == GestureState.RIGHT_PENDING
+        # 실제 bent만 클릭으로 사용한다. 다른 손가락의 유효한 transition은
+        # 관측 실패와 구분하되, 둘 다 bent이면 위에서 이미 해제를 우선한다.
+        left = states[0] == "bent" and states[1] in ("extended", "transition")
+        right = states[1] == "bent" and states[0] in ("extended", "transition")
         if left:
             return ("bent", "extended", *states[2:])
         if right:
@@ -109,11 +93,6 @@ class LockClickGesture:
         return states
 
     def _pending(self, state, timestamp, duration):
-        if (self.target_uncertain and self.state == state and self.last_certain is not None
-                and timestamp - self.last_certain > 0.09):
-            self.pending_since, self.pending_frames = timestamp, 0
-        self.target_uncertain = False
-        self.last_certain = timestamp
         if self.state != state:
             self.state, self.pending_since, self.pending_frames = state, timestamp, 1
             return False
@@ -205,34 +184,14 @@ class LockClickGesture:
                 self.ready, self.state = True, GestureState.LOCKED
             return None
         self.both_since = None
-        if "transition" in (index, middle):
-            target_only = ((self.state == GestureState.LEFT_PENDING and (index, middle) == ("transition", "extended"))
-                           or (self.state == GestureState.RIGHT_PENDING and (index, middle) == ("extended", "transition")))
-            if target_only and self.last_certain is not None and timestamp - self.last_certain <= 0.09:
-                # 잠깐 모호해진 접는 손가락은 후보를 유지하되 클릭/확인 표본은 추가하지 않는다.
-                self.target_uncertain = True
-                return None
-            # 다른 손가락도 접히기 시작하면 단일 클릭 후보를 취소한다.
-            single = ((index, middle) == ("transition", "extended")
-                      and self.state != GestureState.RIGHT_PENDING
-                      or (index, middle) == ("extended", "transition")
-                      and self.state != GestureState.LEFT_PENDING)
-            if not single:
-                self.ready = False
-            self.state = GestureState.LOCKED
-            return None
         if self.state == GestureState.UNLOCK_PENDING:
             self.ready, self.state = False, GestureState.LOCKED
             return None
         if not self.ready:
             return None
-        button = "left" if (index, middle) == ("bent", "extended") else "right"
-        pending = GestureState.LEFT_PENDING if button == "left" else GestureState.RIGHT_PENDING
-        if self.state in (GestureState.LEFT_PENDING, GestureState.RIGHT_PENDING) and self.state != pending:
-            self.ready, self.state = False, GestureState.LOCKED
+        if (index, middle) not in (("bent", "extended"), ("extended", "bent")):
             return None
-        if self._pending(pending, timestamp, self.click_time):
-            self.ready = False
-            self.state = GestureState.LEFT_CLICK if button == "left" else GestureState.RIGHT_CLICK
-            return button
-        return None
+        button = "left" if index == "bent" else "right"
+        self.ready = False
+        self.state = GestureState.LEFT_CLICK if button == "left" else GestureState.RIGHT_CLICK
+        return button

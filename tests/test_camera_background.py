@@ -272,7 +272,7 @@ def test_six_requirements_share_tracking_lock_click_unlock_and_original_ui(embed
     assert window.mouse.click_counts == {"left": 1, "right": 1}
     assert window.mouse.output_position == window.mouse.last_click_position == anchor
     publish(RIGHT)
-    publish(LEFT_CLICK, count=3)  # 먼저 접힌 검지의 클릭 확인이 끝나기 전에 둘 다 접는다.
+    publish(("transition", "extended", "bent", "bent"), count=3)
     publish(("bent",) * 4, metrics=((108, 1.09), (115, 1.18)))
     assert window.mouse.click_counts == {"left": 1, "right": 1}
     assert window.mouse.click_anchor is None and not window.mouse.gesture.holding
@@ -438,3 +438,32 @@ def test_desktop_cutout_follows_cursor_and_lock_anchor_without_covering_ui(embed
     publish()
     assert window.overlay.hand_cutout is None and window.overlay.calib_view is not None
     assert window.layout().count() == 2
+
+
+@pytest.mark.parametrize("mode", ["fingertip", "desktop"])
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_control, mode, button):
+    import time
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    press(window, Qt.Key.Key_F1 if mode == "fingertip" else Qt.Key.Key_F2)
+    now = [time.perf_counter()]
+    window.mouse.clock = lambda: now[0]
+    def publish(states):
+        now[0] += .04
+        tracker.tip, tracker.tip_time, tracker.active = (.5, .5), now[0], states[0] == "extended"
+        tracker.interaction = (now[0], tracker.tip, states)
+        tracker.tracking_sample = TrackingSample(*tracker.interaction, frame_size=(640, 480))
+        window.tick()
+    for _ in range(10):
+        publish(RIGHT)
+    assert window.mouse.gesture.ready
+    anchor = window.mouse.click_anchor
+    pose = LEFT_CLICK if button == "left" else LEFT
+    publish(pose)
+    window.mouse.backend.click.assert_called_once_with(button)
+    assert window.mouse.last_click_position == window.mouse.output_position == anchor
+    assert window.mouse.gesture.phase == ("LEFT CLICK" if button == "left" else "RIGHT CLICK")
+    for _ in range(20):
+        publish(pose)
+    window.mouse.backend.click.assert_called_once_with(button)

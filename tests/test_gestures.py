@@ -72,9 +72,10 @@ def test_incomplete_lock_cannot_click(pose):
 
 @pytest.mark.parametrize("first", [LEFT, LEFT_CLICK])
 @pytest.mark.parametrize("delay_frames", [1, 3, 6])
-def test_staggered_simultaneous_bend_unlocks_without_click(first, delay_frames):
+def test_first_observed_single_bend_clicks_then_both_bend_unlocks(first, delay_frames):
     gesture = locked_gesture()
-    assert not any(feed(gesture, first, 0.6, delay_frames))
+    button = "right" if first == LEFT else "left"
+    assert [e for e in feed(gesture, first, 0.6, delay_frames) if e] == [button]
     events = feed(gesture, BENT, 0.6 + delay_frames * 0.03, 15)
     assert [e for e in events if e] == ["unlock"]
     assert gesture.phase == "UNLOCK" and not gesture.holding
@@ -94,12 +95,12 @@ def test_click_can_pass_through_target_finger_transition(transition, pose, butto
     assert [e for e in feed(gesture, pose, 0.75, 15) if e] == [button]
 
 
-def test_other_finger_transition_cancels_single_click_candidate():
+def test_transition_without_bent_does_not_click_or_consume_readiness():
     gesture = locked_gesture()
-    feed(gesture, LEFT_CLICK, 0.6, 4)
-    gesture.update(("bent", "transition", "bent", "bent"), 0.72)
-    assert not any(feed(gesture, LEFT_CLICK, 0.75, 20))
-    assert gesture.holding and not gesture.ready
+    assert not any(feed(gesture, ("transition", "extended", "bent", "bent"), 0.6, 4))
+    assert gesture.update(("transition", "transition", "bent", "bent"), 0.72) is None
+    assert gesture.holding and gesture.ready
+    assert gesture.update(LEFT_CLICK, 0.75) == "left"
 
 
 @pytest.mark.parametrize("missing", [None, ("transition",) * 4])
@@ -115,6 +116,7 @@ def test_missing_or_ambiguous_observation_keeps_lock_and_cancels_click(missing):
 
 def test_duplicate_and_gap_cannot_confirm_click():
     gesture = locked_gesture()
+    assert gesture.update(LEFT_CLICK, 0.6) == "left"
     for _ in range(100):
         assert gesture.update(LEFT_CLICK, 0.6) is None
     assert gesture.update(LEFT_CLICK, 1.0) is None
@@ -141,12 +143,11 @@ def test_single_target_transition_noise_does_not_restart_click_confirmation_fore
     assert gesture.holding and not gesture.ready
 
 
-def test_long_target_uncertainty_cannot_complete_old_click_candidate():
+def test_long_transition_does_not_delay_the_first_actual_bent_click():
     gesture = locked_gesture()
-    feed(gesture, LEFT_CLICK, 0.6, 3)
-    assert not any(feed(gesture, ("transition", "extended", "bent", "bent"), 0.69, 5))
-    assert not any(feed(gesture, LEFT_CLICK, 0.84, 5))
-    assert "left" in feed(gesture, LEFT_CLICK, 0.99, 8)
+    assert not any(feed(gesture, ("transition", "extended", "bent", "bent"), 0.6, 12))
+    assert gesture.update(LEFT_CLICK, 0.96) == "left"
+    assert not any(feed(gesture, LEFT_CLICK, 0.99, 8))
 
 
 def test_unlock_requires_stable_move_pose_and_does_not_resume_on_single_frame():
@@ -200,7 +201,7 @@ def test_both_bent_unlock_has_priority_over_partial_companion_click_correction()
 
 def test_deep_simultaneous_bend_cancels_click_and_unlock_stays_pending():
     gesture = locked_gesture()
-    feed(gesture, LEFT_CLICK, 0.6, 3)
+    feed(gesture, ("transition", "extended", "bent", "bent"), 0.6, 3)
     assert gesture.update(BENT, 0.69, metrics=((85, 1.0), (89, 1.13))) is None
     assert gesture.state == GestureState.UNLOCK_PENDING
     events = [gesture.update(BENT, 0.72 + i * 0.03,

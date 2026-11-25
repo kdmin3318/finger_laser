@@ -93,7 +93,7 @@ def test_stale_future_missing_and_invalid_samples_do_not_move_or_click(sample):
 def test_pause_clears_lock_and_pending_click(pause):
     controller, backend, now = setup_controller()
     lock_controller(controller, now)
-    feed(controller, now, LEFT_CLICK, 0.6, 3)
+    feed(controller, now, ("transition", "extended", "bent", "bent"), 0.6, 3)
     now[0] = 0.69
     if pause == "disabled":
         controller.set_enabled(False)
@@ -124,7 +124,7 @@ def test_os_failure_pauses_mouse_without_crashing_tracking(operation):
 def test_locked_missing_detection_preserves_anchor_but_requires_rearm(status, source):
     controller, backend, now = setup_controller()
     lock_controller(controller, now)
-    feed(controller, now, LEFT_CLICK, 0.6, 3)
+    feed(controller, now, ("transition", "extended", "bent", "bent"), 0.6, 3)
     for i in range(15):
         now[0] = 0.69 + i * 0.03
         controller.update(TrackingSample(now[0], (0.9, 0.9), BENT, source, status))
@@ -201,11 +201,12 @@ def test_locked_os_cursor_is_kept_at_anchor_before_right_click_dispatch():
     backend.move_to.side_effect = lambda x, y: os_position.__setitem__(0, (x, y))
     feed(controller, now, LEFT, 0.6, 1, tip=(0.9, 0.9))
     assert os_position[0] == (500, 400)
-    backend.click.assert_not_called()
+    backend.click.assert_called_once_with("right")
     os_position[0] = (502, 403)
     now[0] = 0.615
     controller.update((0.6, (0.9, 0.9), LEFT))
     assert os_position[0] == (500, 400)
+    backend.click.assert_called_once_with("right")
 
 
 def test_middle_raise_after_cursor_motion_still_locks_and_bent_index_clicks():
