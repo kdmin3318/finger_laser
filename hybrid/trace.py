@@ -51,9 +51,9 @@ def mouse_snapshot(mouse):
     if mouse is None:
         return None
     return dict(enabled=mouse.enabled, motion=mouse.tracking_state, phase=mouse.gesture.phase,
+                gesture_state=mouse.gesture.state.name, locked=mouse.gesture.holding, ready=mouse.gesture.ready,
                 recovering=mouse.motion.recovering,
-                screen=mouse.output_position, anchor=mouse.click_anchor, onset=mouse.click_onset,
+                screen=mouse.output_position, anchor=mouse.click_anchor,
                 counts=dict(mouse.click_counts), clicked_at=mouse.last_click_position,
                 rejection=mouse.rejection_reason,
-                history=[dict(timestamp=r.sample.timestamp, camera=r.sample.tip, screen=r.screen,
-                              metrics=r.sample.metrics, mode=r.mode) for r in mouse.history.records])
+                history=[dict(timestamp=t, screen=p) for t, p in mouse.history.records])

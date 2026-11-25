@@ -1,88 +1,128 @@
 import pytest
 
-from hybrid.gestures import FlexClickGesture
+from hybrid.gestures import GestureState, LockClickGesture
 
-LEFT = ("extended", "bent", "bent", "bent")
-RIGHT = ("extended", "extended", "bent", "bent")
+LEFT = ("extended", "bent", "bent", "bent")  # 이동 자세
+RIGHT = ("extended", "extended", "bent", "bent")  # 고정/재준비 자세
 BENT = ("bent",) * 4
+LEFT_CLICK = ("bent", "extended", "bent", "bent")
 
 
 def feed(gesture, states, start, count):
-    return [gesture.update(states, start + i * 0.03) for i in range(count)]
+    return [gesture.update(states, start + i * 0.03, can_lock=True) for i in range(count)]
 
 
-@pytest.mark.parametrize("ready,button", [(LEFT, "left"), (RIGHT, "right")])
-def test_flexion_clicks_once_until_fingers_extend_again(ready, button):
-    gesture = FlexClickGesture()
-    assert not any(feed(gesture, ready, 0, 10))
-    bent = BENT if button == "left" else LEFT
-    events = feed(gesture, bent, 0.3, 40)
-    assert [event for event in events if event] == [button]
-    feed(gesture, ready, 1.5, 10)
-    assert [event for event in feed(gesture, bent, 1.8, 10) if event] == [button]
-
-
-def test_right_preparation_cancels_if_index_bends():
-    gesture = FlexClickGesture()
-    feed(gesture, RIGHT, 0, 10)
-    partial = ("bent", "extended", "bent", "bent")
-    assert not any(feed(gesture, partial, 0.3, 3))
-    assert not any(feed(gesture, BENT, 0.39, 10))
-    assert gesture.phase == "cancelled"
-
-
-def test_right_click_requires_index_to_remain_extended():
-    gesture = FlexClickGesture()
-    feed(gesture, RIGHT, 0, 10)
-    assert [event for event in feed(gesture, LEFT, 0.3, 10) if event] == ["right"]
-    assert gesture.frozen
-
-
-def test_right_click_cannot_turn_into_left_without_release():
-    gesture = FlexClickGesture()
-    feed(gesture, RIGHT, 0, 10)
-    assert "right" in feed(gesture, LEFT, 0.3, 10)
-    assert not any(feed(gesture, BENT, 0.6, 10))
-
-
-def test_closed_start_or_brief_preparation_does_not_click():
-    gesture = FlexClickGesture()
-    assert not any(feed(gesture, BENT, 0, 20))
-    assert not any(feed(gesture, LEFT, 0.6, 3))
-    assert not any(feed(gesture, BENT, 0.69, 20))
-
-
-def test_brief_bend_does_not_click():
-    gesture = FlexClickGesture()
+def locked_gesture():
+    gesture = LockClickGesture()
     feed(gesture, LEFT, 0, 10)
-    assert not any(feed(gesture, BENT, 0.3, 3))
-    assert not any(feed(gesture, LEFT, 0.39, 10))
+    assert feed(gesture, RIGHT, 0.3, 10)[0] == "lock"
+    assert gesture.state == GestureState.LOCKED and gesture.ready
+    return gesture
 
 
-@pytest.mark.parametrize("interruption", [None, ("bent", "bent", "extended", "bent")])
-def test_hand_loss_or_other_pose_requires_new_preparation(interruption):
-    gesture = FlexClickGesture()
+def test_move_bend_never_clicks_and_two_finger_start_cannot_lock():
+    gesture = LockClickGesture()
+    assert not any(feed(gesture, RIGHT, 0, 10))
+    assert not gesture.holding
+    feed(gesture, LEFT, 0.3, 10)
+    assert not any(feed(gesture, BENT, 0.6, 30))
+    assert gesture.phase == "MOVE"
+
+
+@pytest.mark.parametrize("pose,button,label", [(LEFT_CLICK, "left", "LEFT CLICK"), (LEFT, "right", "RIGHT CLICK")])
+def test_single_bend_clicks_once_stays_locked_and_rearms(pose, button, label):
+    gesture = locked_gesture()
+    events = feed(gesture, pose, 0.6, 30)
+    assert [e for e in events if e] == [button]
+    assert gesture.holding and gesture.phase == label and not gesture.ready
+    # 반대 단일 자세로 바꿔도 양손가락을 펴기 전에는 다른 클릭이 없다.
+    assert not any(feed(gesture, LEFT if button == "left" else LEFT_CLICK, 1.5, 10))
+    feed(gesture, RIGHT, 1.8, 10)
+    assert gesture.ready and gesture.phase == "LOCKED"
+    assert [e for e in feed(gesture, pose, 2.1, 20) if e] == [button]
+
+
+def test_middle_transition_starts_lock_but_requires_confirmed_both():
+    gesture = LockClickGesture()
     feed(gesture, LEFT, 0, 10)
-    gesture.update(interruption, 0.3)
-    assert not any(feed(gesture, BENT, 0.33, 20))
+    assert gesture.update(("extended", "transition", "bent", "bent"), 0.3, can_lock=True) == "lock"
+    assert gesture.state == GestureState.LOCK_PENDING
+    assert not any(feed(gesture, RIGHT, 0.33, 2))
+    assert not gesture.ready
+    feed(gesture, RIGHT, 0.39, 8)
+    assert gesture.ready and gesture.state == GestureState.LOCKED
 
 
-def test_time_gap_cannot_complete_old_gesture():
-    gesture = FlexClickGesture()
+def test_unstable_position_prevents_lock():
+    gesture = LockClickGesture()
     feed(gesture, LEFT, 0, 10)
-    assert not any(feed(gesture, BENT, 1, 20))
+    assert gesture.update(RIGHT, 0.3, can_lock=False) is None
+    assert gesture.state == GestureState.MOVE
 
 
-def test_repeated_timestamp_cannot_complete_hold():
-    gesture = FlexClickGesture()
+@pytest.mark.parametrize("pose", [BENT, LEFT_CLICK])
+def test_incomplete_lock_cannot_click(pose):
+    gesture = LockClickGesture()
+    feed(gesture, LEFT, 0, 10)
+    gesture.update(RIGHT, 0.3, can_lock=True)
+    assert [event for event in feed(gesture, pose, 0.33, 15) if event] == ["cancel_lock"]
+    assert not gesture.holding
+
+
+@pytest.mark.parametrize("first", [LEFT, LEFT_CLICK])
+@pytest.mark.parametrize("delay_frames", [1, 3, 6])
+def test_staggered_simultaneous_bend_unlocks_without_click(first, delay_frames):
+    gesture = locked_gesture()
+    assert not any(feed(gesture, first, 0.6, delay_frames))
+    events = feed(gesture, BENT, 0.6 + delay_frames * 0.03, 15)
+    assert [e for e in events if e] == ["unlock"]
+    assert gesture.phase == "UNLOCK" and not gesture.holding
+    feed(gesture, RIGHT, 1.3, 8)
+    assert gesture.phase == "UNLOCK"
+    feed(gesture, LEFT, 1.6, 8)
+    assert gesture.phase == "MOVE"
+
+
+@pytest.mark.parametrize("transition,pose,button", [
+    (("transition", "extended", "bent", "bent"), LEFT_CLICK, "left"),
+    (("extended", "transition", "bent", "bent"), LEFT, "right"),
+])
+def test_click_can_pass_through_target_finger_transition(transition, pose, button):
+    gesture = locked_gesture()
+    assert not any(feed(gesture, transition, 0.6, 5))
+    assert [e for e in feed(gesture, pose, 0.75, 15) if e] == [button]
+
+
+def test_other_finger_transition_cancels_single_click_candidate():
+    gesture = locked_gesture()
+    feed(gesture, LEFT_CLICK, 0.6, 4)
+    gesture.update(("bent", "transition", "bent", "bent"), 0.72)
+    assert not any(feed(gesture, LEFT_CLICK, 0.75, 20))
+    assert gesture.holding and not gesture.ready
+
+
+@pytest.mark.parametrize("missing", [None, ("transition",) * 4])
+def test_missing_or_ambiguous_observation_keeps_lock_and_cancels_click(missing):
+    gesture = locked_gesture()
+    feed(gesture, LEFT_CLICK, 0.6, 4)
+    gesture.update(missing, 0.72)
+    assert not any(feed(gesture, LEFT_CLICK, 0.75, 15))
+    assert gesture.holding
+    feed(gesture, RIGHT, 1.2, 10)
+    assert "left" in feed(gesture, LEFT_CLICK, 1.5, 12)
+
+
+def test_duplicate_and_gap_cannot_confirm_click():
+    gesture = locked_gesture()
     for _ in range(100):
-        assert gesture.update(LEFT, 0) is None
-    assert not any(feed(gesture, BENT, 0.03, 20))
+        assert gesture.update(LEFT_CLICK, 0.6) is None
+    assert gesture.update(LEFT_CLICK, 1.0) is None
+    assert not any(feed(gesture, LEFT_CLICK, 1.03, 15))
+    assert gesture.holding and not gesture.ready
 
 
-def test_cooldown_blocks_an_immediately_rearmed_click():
-    gesture = FlexClickGesture(arm_time=0.03, bend_time=0.03, cooldown=0.45)
-    feed(gesture, LEFT, 0, 3)
-    assert "left" in feed(gesture, BENT, 0.09, 3)
-    feed(gesture, LEFT, 0.18, 3)
-    assert not any(feed(gesture, BENT, 0.27, 3))
+def test_brief_both_bend_requires_new_preparation_without_unlock_or_click():
+    gesture = locked_gesture()
+    feed(gesture, BENT, 0.6, 2)
+    assert not any(feed(gesture, LEFT_CLICK, 0.66, 20))
+    assert gesture.holding and not gesture.ready

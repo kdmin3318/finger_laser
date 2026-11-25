@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from apps import overlay
 from pointer.detector import ClassicDetector
-from tests.test_gestures import BENT, LEFT
+from tests.test_gestures import BENT, LEFT, RIGHT, LEFT_CLICK
 
 
 @pytest.fixture
@@ -47,7 +47,8 @@ def test_qt_timer_path_moves_and_clicks_through_injected_backend(control):
     assert window.mouse.backend.move_to.call_count == 1
     x, y = window.mouse.backend.move_to.call_args.args
     assert -1920 <= x < 0 and 0 <= y < 1080
-    frames(window, tracker, now, BENT, 20)
+    frames(window, tracker, now, RIGHT, 10)
+    frames(window, tracker, now, LEFT_CLICK, 20)
     window.mouse.backend.click.assert_called_once_with("left")
     assert "마우스 켜짐" in window.status.text()
 
@@ -56,6 +57,7 @@ def test_qt_timer_path_moves_and_clicks_through_injected_backend(control):
 def test_qt_control_interruptions_cancel_prepared_click(control, interrupt):
     window, tracker, now = control
     frames(window, tracker, now, LEFT, 10)
+    frames(window, tracker, now, RIGHT, 10)
     if interrupt == "calibration":
         window.start_calibration()
     elif interrupt == "laser":
@@ -88,9 +90,10 @@ def test_legacy_window_does_not_construct_mouse_controller(monkeypatch, tmp_path
 def test_laser_and_cursor_share_frozen_coordinate_and_bounded_resume(control):
     window, tracker, now = control
     frames(window, tracker, now, LEFT, 10)
+    frames(window, tracker, now, RIGHT, 10)
     anchor = window.mouse.output_position
     positions = []
-    for states, tip, count in ((BENT, (0.91, 0.43), 20), (LEFT, (0.9, 0.3), 25)):
+    for states, tip, count in ((LEFT_CLICK, (0.91, 0.43), 20), (BENT, (0.9, 0.43), 15), (LEFT, (0.9, 0.3), 25)):
         for _ in range(count):
             now[0] += 0.016
             tracker.tip, tracker.tip_time = tip, now[0]
@@ -100,7 +103,7 @@ def test_laser_and_cursor_share_frozen_coordinate_and_bounded_resume(control):
             position = window.mouse.output_position
             assert window.overlay.pos.x() + window.overlay.x() == position[0]
             assert window.overlay.pos.y() + window.overlay.y() == position[1]
-            if states == BENT:
+            if states != LEFT:
                 assert position == anchor
             positions.append(position)
     assert window.mouse.last_click_position == anchor
@@ -160,7 +163,8 @@ def test_scale_change_cancels_old_click_and_invalidates_pixel_calibration_withou
     path = tmp_path / "scale_change.jsonl"
     window.trace = TrackingTrace(path, {})
     frames(window, tracker, now, LEFT, 10)
-    assert window.mouse.gesture.armed == "left"
+    frames(window, tracker, now, RIGHT, 10)
+    assert window.mouse.gesture.holding
     window.homography = np.array([[1920, 0, 0], [0, 1080, 0], [0, 0, 1]])
     window.overlay.setGeometry(QRect(0, 0, 2304, 1440))
     monkeypatch.setattr(window.overlay, "devicePixelRatioF", lambda: 1.25)
@@ -180,6 +184,7 @@ def test_monitor_origin_change_keeps_local_homography_but_clears_global_click_an
     import numpy as np
     window, tracker, now = control
     frames(window, tracker, now, LEFT, 10)
+    frames(window, tracker, now, RIGHT, 10)
     h = np.array([[1920, 0, 0], [0, 1080, 0], [0, 0, 1]])
     window.homography = h
     window.calib_err = 0
@@ -192,19 +197,16 @@ def test_monitor_origin_change_keeps_local_homography_but_clears_global_click_an
 
 @pytest.mark.parametrize("mode", ["left", "right"])
 def test_uncalibrated_default_at_200_percent_tracks_outside_old_roi_and_clicks_prebend(control, mode):
-    from tests.test_bend_history import observation
     window, tracker, now = control
     args = overlay.parse_args(["--detector", "hybrid", "--mouse", "--debug-tracking"])
     window.roi = args.roi
     window.overlay.setGeometry(QRect(0, 0, 1440, 900))
     assert window.homography is None and args.ignore_calibration
 
-    def publish(tip, angle=180, bent=False):
+    def publish(tip, states=LEFT):
         now[0] += 0.03
-        sample = observation(now[0], angle, tip, mode, bent=bent)
         tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
-        tracker.interaction = (now[0], tip, sample.states)
-        tracker.tracking_sample = sample
+        tracker.interaction = (now[0], tip, states)
         window.tick()
 
     for _ in range(10):
@@ -214,14 +216,25 @@ def test_uncalibrated_default_at_200_percent_tracks_outside_old_roi_and_clicks_p
         publish((0.35, 0.6))
     anchor = window.mouse.output_position
     assert anchor == (504, 539)
-    for _ in range(5):
-        publish((0.45, 0.7), angle=175)
-        assert window.mouse.output_position == anchor
     for _ in range(10):
-        publish((0.6, 0.8), angle=105, bent=True)
+        publish((0.45, 0.7), RIGHT)
+        assert window.mouse.output_position == anchor
+    for _ in range(15):
+        publish((0.6, 0.8), LEFT_CLICK if mode == "left" else LEFT)
     assert window.mouse.last_click_position == anchor
     window.mouse.backend.click.assert_called_once_with(mode)
     assert window.overlay.pos.x() == anchor[0] and window.overlay.pos.y() == anchor[1]
+
+
+def test_mouse_output_bypasses_legacy_overlay_filter_and_mapping(control, monkeypatch):
+    window, tracker, now = control
+    frames(window, tracker, now, LEFT, 10)
+    frames(window, tracker, now, RIGHT, 10)
+    monkeypatch.setattr(overlay, "map_to_screen", Mock(side_effect=AssertionError("legacy mapping while locked")))
+    window.euro = Mock(side_effect=AssertionError("legacy filter while locked"))
+    frames(window, tracker, now, LEFT_CLICK, 15)
+    window.mouse.backend.click.assert_called_once_with("left")
+    assert "LEFT CLICK" in window.status.text()
 
 
 def test_mouse_default_does_not_load_an_existing_calibration(control, monkeypatch, tmp_path):

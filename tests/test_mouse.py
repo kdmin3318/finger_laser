@@ -8,8 +8,9 @@ from PySide6.QtCore import QRect
 
 from apps.overlay import ControlWindow
 from hybrid.mouse import MouseController
+from hybrid.tracking import TrackingSample
 from hybrid.windows_mouse import WindowsMouseBackend, _Input, click_inputs
-from tests.test_gestures import BENT, LEFT, RIGHT
+from tests.test_gestures import BENT, LEFT, RIGHT, LEFT_CLICK
 
 
 def setup_controller():
@@ -26,15 +27,33 @@ def feed(controller, now, states, start, count, tip=(0.5, 0.5)):
         controller.update((now[0], tip, states))
 
 
-@pytest.mark.parametrize("pose,button", [(LEFT, "left"), (RIGHT, "right")])
-def test_cursor_freezes_during_flexion_and_clicks_once(pose, button):
+def lock_controller(controller, now):
+    feed(controller, now, LEFT, 0, 10)
+    feed(controller, now, RIGHT, 0.3, 10, tip=(0.7, 0.7))
+    assert controller.gesture.holding and controller.gesture.ready
+    assert controller.click_anchor == (500, 400)
+
+
+@pytest.mark.parametrize("pose,button", [(LEFT_CLICK, "left"), (LEFT, "right")])
+def test_locked_click_uses_anchor_even_if_os_cursor_was_moved(pose, button):
     controller, backend, now = setup_controller()
-    feed(controller, now, pose, 0, 10)
-    assert backend.move_to.call_count == 1
-    backend.move_to.assert_called_with(500, 400)
-    feed(controller, now, BENT if button == "left" else LEFT, 0.3, 30, tip=(0.5, 0.7))
-    assert all(call.args == (500, 400) for call in backend.move_to.call_args_list)
-    backend.click.assert_called_once_with(button)
+    lock_controller(controller, now)
+    os_position, clicked_at = [None], []
+    backend.move_to.side_effect = lambda x, y: os_position.__setitem__(0, (x, y))
+    backend.click.side_effect = lambda b: clicked_at.append((b, os_position[0]))
+    os_position[0] = (100, 900)
+    feed(controller, now, pose, 0.6, 30, tip=(0.9, 0.9))
+    assert clicked_at == [(button, (500, 400))]
+    assert controller.output_position == controller.last_click_position == (500, 400)
+    assert controller.gesture.holding
+
+
+def test_bending_index_in_move_never_clicks():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    feed(controller, now, BENT, 0.3, 30, tip=(0.5, 0.9))
+    backend.click.assert_not_called()
+    assert controller.output_position == (500, 400)
 
 
 def test_duplicate_ui_ticks_do_not_repeat_movement():
@@ -58,32 +77,64 @@ def test_stale_future_missing_and_invalid_samples_do_not_move_or_click(sample):
     backend.click.assert_not_called()
 
 
-@pytest.mark.parametrize("pause", ["disabled", "calibration", "hand_loss"])
-def test_pause_clears_pending_click(pause):
+@pytest.mark.parametrize("pause", ["disabled", "calibration"])
+def test_pause_clears_lock_and_pending_click(pause):
     controller, backend, now = setup_controller()
-    feed(controller, now, LEFT, 0, 10)
-    now[0] = 0.3
+    lock_controller(controller, now)
+    feed(controller, now, LEFT_CLICK, 0.6, 3)
+    now[0] = 0.69
     if pause == "disabled":
         controller.set_enabled(False)
-        controller.update((0.3, (0.5, 0.5), LEFT))
+        controller.update((0.69, (0.8, 0.8), LEFT_CLICK))
         controller.set_enabled(True)
-    elif pause == "calibration":
-        controller.update((0.3, (0.5, 0.5), LEFT), allowed=False)
     else:
-        controller.update((0.3, None, None))
-    feed(controller, now, BENT, 0.33, 20)
+        controller.update((0.69, (0.8, 0.8), LEFT_CLICK), allowed=False)
+    feed(controller, now, LEFT_CLICK, 0.72, 20)
     backend.click.assert_not_called()
+    assert controller.click_anchor is None
 
 
 @pytest.mark.parametrize("operation", ["move_to", "click"])
 def test_os_failure_pauses_mouse_without_crashing_tracking(operation):
     controller, backend, now = setup_controller()
-    getattr(backend, operation).side_effect = OSError("input denied")
-    feed(controller, now, LEFT, 0, 10)
-    feed(controller, now, BENT, 0.3, 20)
+    if operation == "move_to":
+        backend.move_to.side_effect = OSError("input denied")
+    lock_controller(controller, now) if operation == "click" else feed(controller, now, LEFT, 0, 10)
+    if operation == "click":
+        backend.click.side_effect = OSError("input denied")
+        feed(controller, now, LEFT_CLICK, 0.6, 20)
     assert not controller.enabled
     assert controller.error == "input denied"
     assert controller.position is None
+
+
+@pytest.mark.parametrize("status,source", [("lost", "none"), ("coasting", "held"), ("fallback", "classic")])
+def test_locked_missing_detection_preserves_anchor_but_requires_rearm(status, source):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    feed(controller, now, LEFT_CLICK, 0.6, 3)
+    for i in range(15):
+        now[0] = 0.69 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.9, 0.9), BENT, source, status))
+    assert controller.output_position == controller.click_anchor == (500, 400)
+    assert controller.gesture.holding
+    feed(controller, now, LEFT_CLICK, 1.2, 20, tip=(0.9, 0.9))
+    backend.click.assert_not_called()
+    feed(controller, now, RIGHT, 1.8, 10)
+    feed(controller, now, LEFT_CLICK, 2.1, 20)
+    backend.click.assert_called_once_with("left")
+
+
+def test_lock_bypasses_mapper_and_filter_even_for_outside_roi_or_corrupted_target():
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    controller.map_point = Mock(side_effect=AssertionError("mapping during lock"))
+    controller.motion.render = Mock(side_effect=AssertionError("filter during lock"))
+    controller.motion.aim = Mock(side_effect=AssertionError("aim during lock"))
+    controller.motion.target = (900, 900)
+    feed(controller, now, LEFT_CLICK, 0.6, 20, tip=(0.99, 0.99))
+    assert controller.output_position == controller.click_anchor == (500, 400)
+    backend.click.assert_called_once_with("left")
 
 
 def test_global_coordinates_include_negative_monitor_origin_and_clamp_edge():

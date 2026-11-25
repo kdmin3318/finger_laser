@@ -1,120 +1,157 @@
-"""검지 굽힘 좌클릭 / 검지를 편 채 중지 굽힘 우클릭. OS 입력과 분리한다."""
+"""이동, 두 손가락 고정, 단일 굽힘 클릭, 동시 굽힘 해제 상태 머신."""
+from enum import Enum, auto
 
 
-class FlexClickGesture:
-    def __init__(self, arm_time=0.18, bend_time=0.12, cooldown=0.45, max_gap=0.25):
-        self.arm_time, self.bend_time = arm_time, bend_time
-        self.cooldown, self.max_gap = cooldown, max_gap
-        self.last_click = float("-inf")
+class GestureState(Enum):
+    MOVE = auto()
+    LOCK_PENDING = auto()
+    LOCKED = auto()
+    LEFT_PENDING = auto()
+    RIGHT_PENDING = auto()
+    LEFT_CLICK = auto()
+    RIGHT_CLICK = auto()
+    UNLOCK_PENDING = auto()
+    UNLOCK = auto()
+
+
+class LockClickGesture:
+    def __init__(self, prepare_time=0.12, lock_time=0.12, click_time=0.20,
+                 unlock_time=0.12, rearm_time=0.12, max_gap=0.25):
+        self.prepare_time, self.lock_time = prepare_time, lock_time
+        self.click_time, self.unlock_time = click_time, unlock_time
+        self.rearm_time, self.max_gap = rearm_time, max_gap
         self.reset()
 
     def reset(self):
-        self.last_time = self.neutral = self.neutral_since = None
-        self.armed = self.bent_since = None
-        self.mode = self.reference = self.onset = self.release_since = None
-        self.phase, self.frozen = "idle", False
-        self.last_progress = self.last_progress_time = None
+        self.state = GestureState.MOVE
+        self.last_time = self.move_since = self.both_since = None
+        self.pending_since = None
+        self.pending_frames = 0
+        self.ready = False
 
-    @staticmethod
-    def neutral_pose(states):
-        if states[2:] != ("bent", "bent") or states[0] != "extended":
-            return None
-        return {"bent": "left", "extended": "right"}.get(states[1])
+    @property
+    def holding(self):
+        return self.state not in (GestureState.MOVE, GestureState.UNLOCK)
 
-    def _closing(self, metrics, finger):
-        if metrics is None or self.reference is None:
+    @property
+    def phase(self):
+        if self.state == GestureState.MOVE:
+            return "MOVE"
+        if self.state in (GestureState.UNLOCK, GestureState.UNLOCK_PENDING):
+            return "UNLOCK"
+        if self.state == GestureState.LEFT_CLICK:
+            return "LEFT CLICK"
+        if self.state == GestureState.RIGHT_CLICK:
+            return "RIGHT CLICK"
+        return "LOCKED"
+
+    def missing(self):
+        """검출 실패는 조작으로 변환하지 않고 고정을 유지하며 재준비를 요구한다."""
+        if self.state == GestureState.LOCK_PENDING:
+            self.state = GestureState.MOVE
+        elif self.holding:
+            self.state = GestureState.LOCKED
+        self.ready = False
+        self.move_since = self.both_since = self.pending_since = None
+        self.pending_frames = 0
+
+    def _pending(self, state, timestamp, duration):
+        if self.state != state:
+            self.state, self.pending_since, self.pending_frames = state, timestamp, 1
             return False
-        current, reference = metrics[finger], self.reference[finger]
-        return (current is not None and reference is not None
-                and (reference[0] - current[0] >= 8 or reference[1] - current[1] >= 0.08))
+        self.pending_frames += 1
+        return self.pending_frames >= 3 and timestamp - self.pending_since >= duration
 
-    def _bend(self, states, timestamp, metrics=None):
-        index, middle = states[:2]
-        conflict = (self.mode == "right" and index == "bent"
-                    or self.mode == "left" and middle == "extended")
-        if conflict:
-            self.phase = "cancelled"
-        if self.phase in ("clicked", "cancelled"):
+    def update(self, states, timestamp, can_lock=False):
+        if self.last_time is not None and timestamp <= self.last_time:
             return None
-        finger = 0 if self.mode == "left" else 1
-        current = metrics[finger] if metrics is not None else None
-        if self.last_progress_time is None:
-            self.last_progress_time = timestamp
-        if current is not None:
-            if (self.last_progress is None or self.last_progress[0] - current[0] > 0.5
-                    or self.last_progress[1] - current[1] > 0.005):
-                self.last_progress_time = timestamp
-                self.last_progress = current
-        certain = (index == "bent" and middle == "bent" if self.mode == "left"
-                   else index == "extended" and middle == "bent")
-        if not certain:
-            self.bent_since = None
-            if timestamp - self.last_progress_time > self.max_gap:
-                self.phase = "cancelled"
-            return None
-        if self.bent_since is None:
-            self.bent_since = timestamp
-        if timestamp - self.bent_since < self.bend_time or timestamp - self.last_click < self.cooldown:
-            return None
-        self.last_click = timestamp
-        self.phase = "clicked"
-        return self.mode
-
-    def update(self, states, timestamp, metrics=None, onset=None):
-        if states is None or len(states) != 4:
-            self.reset()
-            return None
-        if self.last_time is not None:
-            if timestamp <= self.last_time:
-                return None
-            if timestamp - self.last_time > self.max_gap:
-                self.reset()
+        if self.last_time is not None and timestamp - self.last_time > self.max_gap:
+            self.missing()
         self.last_time = timestamp
-        index, middle, ring, pinky = states
-        if ring != "bent" or pinky != "bent":
-            self.reset()
+        if (states is None or len(states) != 4
+                or any(s not in ("extended", "transition", "bent") for s in states[:2])):
+            self.missing()
             return None
-        neutral = self.neutral_pose(states)
-        if self.frozen:
-            # 같은 준비 자세로 돌아와 짧게 안정된 후에만 고정을 해제한다.
-            finger = 0 if self.mode == "left" else 1
-            current = metrics[finger] if metrics is not None else None
-            reference = self.reference[finger] if self.reference is not None else None
-            restored = (current is None or reference is None
-                        or current[0] >= reference[0] - 2 and current[1] >= reference[1] - 0.02)
-            progressing = (current is not None and self.last_progress is not None
-                           and (self.last_progress[0] - current[0] > 0.1
-                                or self.last_progress[1] - current[1] > 0.001))
-            released = self.phase in ("clicked", "cancelled") or restored and not progressing
-            if neutral == self.mode and released:
-                if self.release_since is None:
-                    self.release_since = timestamp
-                if timestamp - self.release_since >= 0.09:
-                    released = self.release_since
-                    self.reset()
-                    self.last_time = timestamp
-                    self.neutral, self.neutral_since, self.reference = neutral, released, metrics
-                return None
-            self.release_since = None
-            return self._bend(states, timestamp, metrics)
-        if self.armed is not None:
-            finger = 0 if self.armed == "left" else 1
-            closing = onset is not None or states[finger] == "bent" or self._closing(metrics, finger)
-            conflict = self.armed == "right" and index == "bent"
-            if closing or conflict:
-                self.mode = self.armed
-                self.phase = "cancelled" if conflict else "bending"
-                self.frozen, self.onset = True, onset.timestamp if onset is not None else timestamp
-                return self._bend(states, timestamp, metrics)
-        if neutral is not None:
-            self.bent_since = None
-            if neutral != self.neutral:
-                self.neutral, self.neutral_since, self.armed = neutral, timestamp, None
-                self.reference = metrics
-            if timestamp - self.neutral_since >= self.arm_time:
-                self.armed = self.mode = neutral
-                self.phase = f"ready_{neutral}"
+        index, middle = states[:2]
+        moving = (index, middle) == ("extended", "bent")
+        both = (index, middle) == ("extended", "extended")
+        closed = (index, middle) == ("bent", "bent")
+
+        if self.state == GestureState.UNLOCK:
+            if moving:
+                self.state, self.move_since = GestureState.MOVE, timestamp
             return None
-        # 불확실한 자세에서는 클릭 준비를 취소한다. 커서 이동 허용 여부는 별도로 판단한다.
-        self.reset()
+        if self.state == GestureState.MOVE:
+            if moving:
+                if self.move_since is None:
+                    self.move_since = timestamp
+            elif (index == "extended" and middle in ("transition", "extended")
+                  and self.move_since is not None
+                  and timestamp - self.move_since >= self.prepare_time and can_lock):
+                self.state = GestureState.LOCK_PENDING
+                self.both_since = timestamp if both else None
+                self.pending_frames = 1 if both else 0
+                return "lock"
+            else:
+                self.move_since = None
+            return None
+        if self.state == GestureState.LOCK_PENDING:
+            if moving or closed or index == "bent":
+                self.reset()
+                self.last_time = timestamp
+                return "cancel_lock"
+            if both:
+                if self.both_since is None:
+                    self.both_since, self.pending_frames = timestamp, 0
+                self.pending_frames += 1
+                if self.pending_frames >= 3 and timestamp - self.both_since >= self.lock_time:
+                    self.state, self.ready = GestureState.LOCKED, True
+                    self.both_since = None
+            else:
+                self.both_since, self.pending_frames = None, 0
+            return None
+
+        # 양손가락 굽힘은 클릭 후보보다 우선한다. 유효 관측 3회와 확인 시간을 요구한다.
+        if closed:
+            self.ready, self.both_since = False, None
+            if self._pending(GestureState.UNLOCK_PENDING, timestamp, self.unlock_time):
+                self.state = GestureState.UNLOCK
+                return "unlock"
+            return None
+        if both:
+            if self.state not in (GestureState.LOCKED, GestureState.LEFT_CLICK, GestureState.RIGHT_CLICK):
+                self.ready = False
+                self.state = GestureState.LOCKED
+            if self.both_since is None:
+                self.both_since, self.pending_frames = timestamp, 1
+            else:
+                self.pending_frames += 1
+            if self.pending_frames >= 3 and timestamp - self.both_since >= self.rearm_time:
+                self.ready, self.state = True, GestureState.LOCKED
+            return None
+        self.both_since = None
+        if "transition" in (index, middle):
+            # 다른 손가락도 접히기 시작하면 단일 클릭 후보를 취소한다.
+            single = ((index, middle) == ("transition", "extended")
+                      and self.state != GestureState.RIGHT_PENDING
+                      or (index, middle) == ("extended", "transition")
+                      and self.state != GestureState.LEFT_PENDING)
+            if not single:
+                self.ready = False
+            self.state = GestureState.LOCKED
+            return None
+        if self.state == GestureState.UNLOCK_PENDING:
+            self.ready, self.state = False, GestureState.LOCKED
+            return None
+        if not self.ready:
+            return None
+        button = "left" if (index, middle) == ("bent", "extended") else "right"
+        pending = GestureState.LEFT_PENDING if button == "left" else GestureState.RIGHT_PENDING
+        if self.state in (GestureState.LEFT_PENDING, GestureState.RIGHT_PENDING) and self.state != pending:
+            self.ready, self.state = False, GestureState.LOCKED
+            return None
+        if self._pending(pending, timestamp, self.click_time):
+            self.ready = False
+            self.state = GestureState.LEFT_CLICK if button == "left" else GestureState.RIGHT_CLICK
+            return button
         return None

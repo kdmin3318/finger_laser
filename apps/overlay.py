@@ -494,14 +494,15 @@ class ControlWindow(QWidget):
         if self.cal is not None:
             self._calibration_step(tip if visible else None, tip_time, found)
             visible = False
-        if visible:
+        shared_mouse = self.mouse is not None and self.mouse.enabled and self.cal is None
+        if visible and not shared_mouse:
             if tip_time != self.last_sample_t:  # 새 카메라 샘플이 왔을 때만 필터 갱신
                 self.last_sample_t = tip_time
                 geo = self.overlay.geometry()
                 raw = map_to_screen(tip, self.roi, geo.width(), geo.height(), self.homography)
                 x, y = self.euro(raw.x(), raw.y(), tip_time)
                 self.target = QPointF(x, y)
-        else:
+        elif not shared_mouse:
             self.euro.reset()
             self.target = None
         sample = self.tracker.latest_tracking_sample()
@@ -554,6 +555,7 @@ class ControlWindow(QWidget):
                 extra += f"\n{self.tracker.command_error}"
         if self.mouse is not None:
             extra += " · 마우스 " + ("켜짐" if self.mouse.enabled else "일시정지") + " (m 전환)"
+            extra += f" · {self.mouse.gesture.phase} · 고정 좌표 {self.mouse.click_anchor}"
             if self.mouse.error:
                 extra += f"\n마우스 오류: {self.mouse.error}"
             if self.mouse.tracking_state == "mapping_rejected" and self.last_mapping is not None:
