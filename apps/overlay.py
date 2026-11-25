@@ -3,7 +3,7 @@
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
 - 손끝 검출기: classic(기본), mediapipe(비교용), hybrid(고전 영상처리 + MediaPipe).
 - 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
-- --mouse는 기존 컨트롤 창의 미리보기 손끝과 포인터를 맞춘다. C로 보정, V로 바탕화면 매핑 전환.
+- --mouse는 기존 미리보기 손끝과 포인터를 맞춘다. F1 손끝 일치, F2 바탕화면, F3 고정 해제, C 보정.
 - 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
   카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
 
@@ -467,12 +467,13 @@ class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
     def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None, trace_writer=None,
-                 use_saved_calibration=None, dpi_info=None, allow_roi_edges=False, camera_background=None):
+                 use_saved_calibration=None, dpi_info=None, allow_roi_edges=False, camera_background=None,
+                 preview_alignment=None):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.allow_roi_edges = allow_roi_edges
         self.camera_background = camera_background
-        self.preview_alignment = camera_background is not None
+        self.preview_alignment = (camera_background is not None if preview_alignment is None else preview_alignment)
         self._calibration_restore_alignment = False
         self._background_ready = False
         self._camera_wait_started = time.perf_counter()
@@ -480,7 +481,7 @@ class ControlWindow(QWidget):
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
         geo = overlay.geometry()
-        if camera_background is not None:
+        if self.preview_alignment:
             use_saved_calibration = False
         if use_saved_calibration is None:
             use_saved_calibration = mouse_backend is None
@@ -507,12 +508,13 @@ class ControlWindow(QWidget):
         self.last_debug_print = 0.0
         if mouse_backend is not None:
             from hybrid.mouse import MouseController
-            self.mouse = MouseController(mouse_backend, self._mouse_point, direct=camera_background is not None)
+            self.mouse = MouseController(mouse_backend, self._mouse_point, direct=self.preview_alignment)
         self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색" if classic else "")
                             + (", m 마우스" if mouse_backend is not None else "")
-                            + (", v 손끝 일치/바탕화면" if camera_background is not None else "") + ")")
+                            + (", F1 손끝 일치, F2 바탕화면" if camera_background is not None else "")
+                            + (", F3 고정 해제" if mouse_backend is not None else "") + ")")
         # 기존 미리보기/상태 창을 유지하고 같은 미리보기 안에 포인터를 그린다.
         self.video = camera_background if camera_background is not None else QLabel("카메라 준비 중...")
         if camera_background is not None:
@@ -660,11 +662,13 @@ class ControlWindow(QWidget):
                 self.last_debug_print = time.perf_counter()
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
         if self.preview_alignment:
-            mapping = "손끝 일치: 미리보기 검지 끝에 커서·레이저 표시 · C: 9점 보정 · V: 바탕화면 조작"
+            mapping = "손끝 일치(F1): 미리보기 검지 끝에 커서·레이저 표시 · C: 9점 보정 · F2: 바탕화면"
         elif self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
         else:
             mapping = "캘리브레이션 없음(c): 노란 사각형 안에서 움직이면 화면 전체에 대응"
+        if self.mouse is not None and not self.preview_alignment:
+            mapping += " · 바탕화면(F2) · F1: 손끝 일치 · F3: 고정 해제"
         notice = f"\n{self.notice}" if time.perf_counter() < self.notice_until else ""
         camera_info = self.tracker.camera_info
         camera_text = (f" · 장치 보고 {camera_info['reported_fps']:g}fps" if camera_info else "")
@@ -899,8 +903,15 @@ class ControlWindow(QWidget):
             self.close()
         elif k == Qt.Key.Key_C and self.cal is None:
             self.start_calibration()
-        elif k == Qt.Key.Key_V and self.cal is None and self.camera_background is not None:
-            self._set_preview_alignment(not self.preview_alignment)
+        elif k in (Qt.Key.Key_F1, Qt.Key.Key_F2) and self.cal is None and self.camera_background is not None:
+            if not e.isAutoRepeat():
+                self._set_preview_alignment(k == Qt.Key.Key_F1)
+        elif k == Qt.Key.Key_F3 and self.cal is None and self.mouse is not None:
+            if not e.isAutoRepeat():
+                self.mouse.release_lock()
+                if self.trace is not None:
+                    self.trace.write(dict(event="pointer_lock_released"))
+                self._notify("고정 해제: 검지만 펴서 이동하세요.")
         elif k == Qt.Key.Key_X and self.cal is None:
             self.clear_calibration()
         elif k == Qt.Key.Key_Space:
@@ -952,7 +963,7 @@ def parse_args(argv=None):
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     ap.add_argument("--camera-background", action=argparse.BooleanOptionalAction, default=None,
-                    help="기존 미리보기의 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, C 보정/V 바탕화면 전환)")
+                    help="기존 미리보기의 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, F1 손끝/F2 바탕화면)")
     ap.add_argument("--camera-width", type=int, help="요청 카메라 폭 (마우스 기본 960, classic 기본 1280)")
     ap.add_argument("--camera-height", type=int, help="요청 카메라 높이 (마우스 기본 540, classic 기본 720)")
     ap.add_argument("--camera-fps", type=float, help="요청 촬영 FPS (마우스 기본 30, 실제 지원 여부는 장치 설정 확인)")
@@ -1050,15 +1061,15 @@ def main():
             raise SystemExit(f"추적 기록 파일을 열 수 없습니다: {exc}") from exc
     tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking or trace is not None,
                       camera_options=camera_options, preview_details=not args.camera_background)
-    tracker.want_background = args.camera_background
+    tracker.want_background = args.mouse
     tracker.want_preview = True
     tracker.start()
     background = None
-    if args.camera_background:
+    if args.mouse:
         from apps.camera_background import CameraBackground
         background = CameraBackground(screen)
     overlay = LaserOverlay(screen)
-    if background is None:
+    if not args.camera_background:
         overlay.show()
     mouse_backend = None
     if args.mouse:
@@ -1067,7 +1078,8 @@ def main():
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
                             classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend, trace_writer=trace,
                             use_saved_calibration=not args.ignore_calibration, dpi_info=dpi_info,
-                            allow_roi_edges=args.allow_roi_edges, camera_background=background)
+                            allow_roi_edges=args.allow_roi_edges, camera_background=background,
+                            preview_alignment=args.camera_background)
     # 최초 팀 UI처럼 오른쪽 아래에 작은 미리보기/상태 창을 둔다.
     avail = screen.availableGeometry()
     control_width, control_height = min(520, avail.width() - 32), min(360, avail.height() - 64)

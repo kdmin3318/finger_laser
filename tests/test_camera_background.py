@@ -89,7 +89,7 @@ def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkey
 
 
 @pytest.fixture
-def embedded_control(monkeypatch, tmp_path):
+def embedded_control(monkeypatch, tmp_path, request):
     import time
     from apps import overlay
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -100,7 +100,11 @@ def embedded_control(monkeypatch, tmp_path):
     background, laser = CameraBackground(screen), LaserOverlay(screen)
     tracker = Tracker((0, 0, 1, 1), ClassicDetector)
     tracker.detector = ClassicDetector()
-    window = ControlWindow(tracker, laser, (0, 0, 1, 1), mouse_backend=Mock(), camera_background=background)
+    initial_alignment = getattr(request, "param", True)
+    window = ControlWindow(tracker, laser, (0, 0, 1, 1), mouse_backend=Mock(), camera_background=background,
+                           preview_alignment=initial_alignment)
+    if not initial_alignment:
+        laser.show()
     window.timer.stop()
     window.show()
     app.processEvents()
@@ -162,10 +166,10 @@ def test_original_calibration_save_clear_and_view_switch_preserve_mapping(embedd
     center = ((x0 + x1) / 2, (y0 + y1) / 2)
     assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
     previous = saved.read_bytes()
-    press(window, Qt.Key.Key_V)
+    press(window, Qt.Key.Key_F1)
     assert window.preview_alignment and window.homography is not None
     assert window._mapping_context()["homography"] is None
-    press(window, Qt.Key.Key_V)
+    press(window, Qt.Key.Key_F2)
     assert not window.preview_alignment and window.homography is not None
     assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
     assert saved.read_bytes() == previous
@@ -185,6 +189,53 @@ def test_preview_toggle_keeps_original_ui_and_does_not_move_to_hidden_fingertip(
     assert tracker.want_preview and not window.video.isHidden()
     window.tick()
     assert window.mouse.output_position is not None
+
+
+@pytest.mark.parametrize("embedded_control", [True, False], indirect=True)
+def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
+    import time
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    now = [time.perf_counter()]
+    window.mouse.clock = lambda: now[0]
+    def publish(states, metrics=None, tip=(0.5, 0.5), count=10):
+        for _ in range(count):
+            now[0] += 0.04
+            tracker.tip, tracker.tip_time, tracker.active = tip, now[0], states[0] == "extended"
+            tracker.interaction = (now[0], tip, states)
+            tracker.tracking_sample = TrackingSample(*tracker.interaction, metrics=metrics, frame_size=(640, 480))
+            window.tick()
+    press(window, Qt.Key.Key_F1)
+    press(window, Qt.Key.Key_F1)
+    assert window.preview_alignment and window.mouse.motion.direct
+    press(window, Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_F2)
+    assert not window.preview_alignment and not window.mouse.motion.direct
+    publish(LEFT)
+    anchor = window.mouse.output_position
+    near = ("transition", "transition", "bent", "bent")
+    publish(RIGHT, count=1)
+    publish(near, ((140, 1.05), (139, 1.05)), tip=(0.8, 0.8))
+    assert window.mouse.gesture.ready and window.mouse.output_position == anchor
+    publish(LEFT_CLICK, tip=(0.9, 0.9))
+    assert window.mouse.click_counts == {"left": 1, "right": 0}
+    publish(near, ((140, 1.05), (139, 1.05)), tip=(0.8, 0.8))
+    publish(LEFT, tip=(0.9, 0.9))
+    assert window.mouse.click_counts == {"left": 1, "right": 1}
+    assert window.mouse.output_position == window.mouse.last_click_position == anchor
+    publish(("bent",) * 4, ((108, 1.09), (115, 1.18)))
+    assert not window.mouse.gesture.holding and window.mouse.click_anchor is None
+    publish(LEFT, tip=(0.85, 0.7), count=20)
+    assert window.mouse.output_position != anchor and window.mouse.tracking_state == "tracking"
+    publish(RIGHT)
+    assert window.mouse.gesture.holding
+    before = window.mouse.output_position
+    press(window, Qt.Key.Key_F3)
+    assert not window.mouse.gesture.holding and window.mouse.output_position == before
+    publish(LEFT, tip=(0.2, 0.3), count=2)
+    assert window.mouse.output_position != before
+    assert max(abs(a - b) for a, b in zip(before, window.mouse.output_position)) <= 110
+    assert window.mouse.click_counts == {"left": 1, "right": 1}
 
 
 def test_camera_startup_and_failure_never_cover_desktop_with_empty_fullscreen(monkeypatch, tmp_path):
