@@ -3,7 +3,7 @@
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
 - 손끝 검출기: classic(기본), mediapipe(비교용), hybrid(고전 영상처리 + MediaPipe).
 - 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
-- --mouse는 기존 미리보기 손끝과 포인터를 맞춘다. F1 손끝 일치, F2 바탕화면, F3 고정 해제, C 보정.
+- --mouse는 기존 미리보기 손끝과 포인터를 맞춘다. F4 손끝 일치, F2 바탕화면, F3 고정 해제, C 보정.
 - 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
   카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
 
@@ -518,6 +518,7 @@ class ControlWindow(QWidget):
         tracker.want_hand = mouse_backend is not None and not self.preview_alignment
         self._calibration_restore_alignment = False
         self.desktop_exit_hotkey = None
+        self.preview_hotkey = None
         self._background_ready = False
         self._camera_wait_started = time.perf_counter()
         self.gate, self.classic = gate, classic
@@ -556,7 +557,7 @@ class ControlWindow(QWidget):
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색" if classic else "")
                             + (", m 마우스" if mouse_backend is not None else "")
-                            + (", F1 손끝 일치, F2 바탕화면 전환" if camera_background is not None else "")
+                            + (", F4 손끝 일치, F2 바탕화면 전환" if camera_background is not None else "")
                             + (", F3 고정 해제" if mouse_backend is not None else "") + ")")
         # 기존 미리보기/상태 창을 유지하고 같은 미리보기 안에 포인터를 그린다.
         self.video = camera_background if camera_background is not None else QLabel("카메라 준비 중...")
@@ -583,20 +584,23 @@ class ControlWindow(QWidget):
         self.timer.timeout.connect(self.tick)
         self.timer.start(16)  # 약 60Hz로 레이저를 다시 그린다
         if mouse_backend is not None and camera_background is not None and QGuiApplication.platformName() == "windows":
-            from hybrid.windows_hotkeys import DesktopExitHotkey
+            from hybrid.windows_hotkeys import DesktopExitHotkey, PreviewHotkey
             self.desktop_exit_hotkey = DesktopExitHotkey(self.winId())
+            self.preview_hotkey = PreviewHotkey(self.winId())
+            if not self.preview_hotkey.set_enabled(True):
+                self._notify("F4 전역키 등록 실패: 컨트롤 창을 선택한 상태에서 F4를 사용하세요.")
             self._sync_desktop_exit_hotkey()
 
     def _sync_desktop_exit_hotkey(self):
         if self.desktop_exit_hotkey is not None:
             if not self.desktop_exit_hotkey.set_enabled(not self.preview_alignment):
-                self._notify("F2 전역키 등록/해제 실패: 컨트롤 창을 선택하고 F1로 바탕화면 모드를 해제하세요.")
+                self._notify("F2 전역키 등록/해제 실패: 컨트롤 창을 선택하고 F4로 바탕화면 모드를 해제하세요.")
 
     def nativeEvent(self, event_type, message):
-        hotkey = getattr(self, "desktop_exit_hotkey", None)
-        if hotkey is not None and hotkey.matches(message):
-            self._set_preview_alignment(True)
-            return True, 0
+        for hotkey in (getattr(self, "preview_hotkey", None), getattr(self, "desktop_exit_hotkey", None)):
+            if hotkey is not None and hotkey.matches(message):
+                self._set_preview_alignment(True)
+                return True, 0
         return super().nativeEvent(event_type, message)
 
     def tick(self):
@@ -713,6 +717,8 @@ class ControlWindow(QWidget):
             extra += f" · {self.mouse.instruction}"
             if self.mouse.error:
                 extra += f"\n마우스 오류: {self.mouse.error}"
+            if self.mouse.click_error:
+                extra += f"\n클릭 오류(이동 유지): {self.mouse.click_error}"
             if self.mouse.tracking_state == "mapping_rejected" and self.last_mapping is not None:
                 extra += f"\n좌표 보류: {self.last_mapping.reason} (ROI/캘리브레이션을 확인하세요)"
         if self.trace is not None and self.trace.error:
@@ -727,13 +733,13 @@ class ControlWindow(QWidget):
                 self.last_debug_print = time.perf_counter()
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
         if self.preview_alignment:
-            mapping = "손끝 일치(F1): 미리보기 검지 끝에 커서·레이저 표시 · C: 9점 보정 · F2: 바탕화면"
+            mapping = "손끝 일치(F4): 미리보기 검지 끝에 커서·레이저 표시 · C: 9점 보정 · F2: 바탕화면"
         elif self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
         else:
             mapping = "캘리브레이션 없음(c): 노란 사각형 안에서 움직이면 화면 전체에 대응"
         if self.mouse is not None and not self.preview_alignment:
-            mapping += " · 바탕화면 · F2: 바탕화면 해제 · F1: 손끝 일치 · F3: 고정 해제"
+            mapping += " · 바탕화면 · F2: 바탕화면 해제 · F4: 손끝 일치 · F3: 고정 해제"
         notice = f"\n{self.notice}" if time.perf_counter() < self.notice_until else ""
         camera_info = self.tracker.camera_info
         camera_text = (f" · 장치 보고 {camera_info['reported_fps']:g}fps" if camera_info else "")
@@ -827,6 +833,12 @@ class ControlWindow(QWidget):
     # ---- 9점 캘리브레이션 ----
     def _set_preview_alignment(self, enabled):
         if self.camera_background is None or self.preview_alignment == enabled:
+            if enabled and self.camera_background is not None:
+                self.tracker.want_preview = True
+                self.video.show()
+                self.showNormal()
+                self.raise_()
+                self.activateWindow()
             return
         self.preview_alignment = enabled
         self._sync_desktop_exit_hotkey()
@@ -976,9 +988,9 @@ class ControlWindow(QWidget):
             self.close()
         elif k == Qt.Key.Key_C and self.cal is None:
             self.start_calibration()
-        elif k in (Qt.Key.Key_F1, Qt.Key.Key_F2) and self.cal is None and self.camera_background is not None:
+        elif k in (Qt.Key.Key_F4, Qt.Key.Key_F2) and self.cal is None and self.camera_background is not None:
             if not e.isAutoRepeat():
-                self._set_preview_alignment(True if k == Qt.Key.Key_F1 else not self.preview_alignment)
+                self._set_preview_alignment(True if k == Qt.Key.Key_F4 else not self.preview_alignment)
         elif k == Qt.Key.Key_F3 and self.cal is None and self.mouse is not None:
             if not e.isAutoRepeat():
                 self.mouse.release_lock()
@@ -1009,6 +1021,8 @@ class ControlWindow(QWidget):
             self.tracker.commands.append("skin")
 
     def closeEvent(self, e):
+        if self.preview_hotkey is not None:
+            self.preview_hotkey.set_enabled(False)
         if self.desktop_exit_hotkey is not None:
             self.desktop_exit_hotkey.set_enabled(False)
         self.timer.stop()
@@ -1038,7 +1052,7 @@ def parse_args(argv=None):
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     ap.add_argument("--camera-background", action=argparse.BooleanOptionalAction, default=None,
-                    help="기존 미리보기의 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, F1 손끝/F2 바탕화면)")
+                    help="기존 미리보기의 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, F4 손끝/F2 바탕화면)")
     ap.add_argument("--camera-width", type=int, help="요청 카메라 폭 (마우스 기본 960, classic 기본 1280)")
     ap.add_argument("--camera-height", type=int, help="요청 카메라 높이 (마우스 기본 540, classic 기본 720)")
     ap.add_argument("--camera-fps", type=float, help="요청 촬영 FPS (마우스 기본 30, 실제 지원 여부는 장치 설정 확인)")

@@ -166,7 +166,7 @@ def test_original_calibration_save_clear_and_view_switch_preserve_mapping(embedd
     center = ((x0 + x1) / 2, (y0 + y1) / 2)
     assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
     previous = saved.read_bytes()
-    press(window, Qt.Key.Key_F1)
+    press(window, Qt.Key.Key_F4)
     assert window.preview_alignment and window.homography is not None
     assert window._mapping_context()["homography"] is None
     press(window, Qt.Key.Key_F2)
@@ -205,8 +205,8 @@ def test_separate_mode_keys_desktop_click_unlock_and_resume(embedded_control):
             tracker.interaction = (now[0], tip, states)
             tracker.tracking_sample = TrackingSample(*tracker.interaction, metrics=metrics, frame_size=(640, 480))
             window.tick()
-    press(window, Qt.Key.Key_F1)
-    press(window, Qt.Key.Key_F1)
+    press(window, Qt.Key.Key_F4)
+    press(window, Qt.Key.Key_F4)
     assert window.preview_alignment and window.mouse.motion.direct
     press(window, Qt.Key.Key_F2)
     assert not window.preview_alignment and window.mouse.motion.direct
@@ -247,7 +247,7 @@ def test_six_requirements_share_tracking_lock_click_unlock_and_original_ui(embed
     import time
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
-    press(window, Qt.Key.Key_F1 if mode == "fingertip" else Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_F4 if mode == "fingertip" else Qt.Key.Key_F2)
     window.mouse.reset()
     now = [time.perf_counter()]
     window.mouse.clock = lambda: now[0]
@@ -432,7 +432,7 @@ def test_desktop_cutout_follows_cursor_and_lock_anchor_without_covering_ui(embed
     assert window.overlay.hand_cutout is None  # 다른 프레임의 손 영상을 합성하지 않는다.
     publish(status="lost")
     assert window.overlay.hand_cutout is None
-    press(window, Qt.Key.Key_F1)
+    press(window, Qt.Key.Key_F4)
     assert not tracker.want_hand and window.overlay.hand_cutout is None
     press(window, Qt.Key.Key_F2)
     publish()
@@ -450,7 +450,7 @@ def test_first_bent_camera_frame_dispatches_click_without_extra_wait(embedded_co
     import time
     from PySide6.QtCore import Qt
     window, tracker, saved = embedded_control
-    press(window, Qt.Key.Key_F1 if mode == "fingertip" else Qt.Key.Key_F2)
+    press(window, Qt.Key.Key_F4 if mode == "fingertip" else Qt.Key.Key_F2)
     now = [time.perf_counter()]
     window.mouse.clock = lambda: now[0]
     def publish(states):
@@ -498,3 +498,43 @@ def test_global_f2_exit_restores_preview_and_releases_hotkey(embedded_control):
     assert window.overlay.hand_cutout is None and window.mouse.click_anchor is None
     hotkey.set_enabled.assert_called_with(False)
     window.desktop_exit_hotkey = None
+
+
+def test_global_f4_reveals_preview_without_help_or_new_ui(embedded_control):
+    window, tracker, saved = embedded_control
+    hotkey = Mock()
+    hotkey.matches.return_value = True
+    window.preview_hotkey = hotkey
+    window.showMinimized()
+    QApplication.instance().processEvents()
+    assert window.nativeEvent(b"windows_generic_MSG", 123) == (True, 0)
+    assert window.preview_alignment and not window.isMinimized()
+    assert "F4" in window.windowTitle() and "F1" not in window.windowTitle()
+    assert window.layout().count() == 2
+    window.preview_hotkey = None
+
+
+def test_desktop_click_error_keeps_native_movement_path_active(embedded_control):
+    import time
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    press(window, Qt.Key.Key_F2)
+    now = [time.perf_counter()]
+    window.mouse.clock = lambda: now[0]
+    def publish(states, tip=(.5, .5), count=10):
+        for _ in range(count):
+            now[0] += .04
+            tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
+            tracker.interaction = (now[0], tip, states)
+            tracker.tracking_sample = TrackingSample(*tracker.interaction, frame_size=(640, 480))
+            window.tick()
+    publish(RIGHT)
+    anchor = window.mouse.output_position
+    window.mouse.backend.click.side_effect = OSError("click failed")
+    publish(LEFT_CLICK)
+    assert window.mouse.enabled and window.mouse.click_error == "click failed"
+    assert "클릭 오류(이동 유지)" in window.status.text()
+    publish(("bent",) * 4)
+    publish(LEFT, (.8, .7))
+    assert window.mouse.output_position != anchor
+    window.mouse.backend.move_to.assert_called_with(*window.mouse.output_position)

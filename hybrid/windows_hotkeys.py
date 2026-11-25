@@ -5,6 +5,7 @@ from ctypes import wintypes
 
 class DesktopExitHotkey:
     ID = 0x4F32
+    KEY = 0x71
     WM_HOTKEY = 0x0312
 
     def __init__(self, hwnd, user32=None):
@@ -20,7 +21,7 @@ class DesktopExitHotkey:
         if enabled == self.active:
             return True
         if enabled:
-            self.active = bool(self.register(self.hwnd, self.ID, 0x4000, 0x71))  # MOD_NOREPEAT, VK_F2
+            self.active = bool(self.register(self.hwnd, self.ID, 0x4000, self.KEY))  # MOD_NOREPEAT
             return self.active
         success = bool(self.unregister(self.hwnd, self.ID))
         if success:
@@ -32,3 +33,8 @@ class DesktopExitHotkey:
             return False
         message = wintypes.MSG.from_address(int(address))
         return message.message == self.WM_HOTKEY and message.wParam == self.ID
+
+
+class PreviewHotkey(DesktopExitHotkey):
+    ID = 0x4F34
+    KEY = 0x73  # VK_F4
