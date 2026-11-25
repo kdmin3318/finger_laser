@@ -2,7 +2,7 @@
 from enum import Enum, auto
 import math
 
-GESTURE_POLICY = "two_finger_lock_v3"
+GESTURE_POLICY = "two_finger_lock_v4"
 
 
 class GestureState(Enum):
@@ -75,10 +75,19 @@ class LockClickGesture:
                 or not all(math.isfinite(v) for v in m) for m in metrics[:2])):
             return states
         index, middle = metrics[:2]
-        closing = lambda m: m[0] <= 125 and m[1] <= 1.16
-        retained = lambda m: m[0] >= 90 and m[1] >= 1.10
-        left = states[0] != "extended" and closing(index) and retained(middle)
-        right = states[1] != "extended" and closing(middle) and retained(index)
+        def closing(state, measurement):
+            return state == "bent" or (state == "transition"
+                                      and measurement[0] <= 125 and measurement[1] <= 1.16)
+
+        def retained(state, measurement):
+            # 펴짐 분류의 최소 길이 비율은 1.06이다. 더 큰 1.10을 요구하면
+            # 실제로 펴진 짧은 손가락이나 경계 자세가 클릭 준비를 취소한다.
+            return (state == "extended"
+                    or state == "transition" and measurement[0] >= 125 and measurement[1] >= 1.04
+                    or measurement[0] >= 90 and measurement[1] >= 1.10)
+
+        left = closing(states[0], index) and retained(states[1], middle)
+        right = closing(states[1], middle) and retained(states[0], index)
         if left and right:
             # 누가 먼저 접혔는지 모호하면 새 클릭 방향을 추정하지 않는다.
             left, right = self.state == GestureState.LEFT_PENDING, self.state == GestureState.RIGHT_PENDING

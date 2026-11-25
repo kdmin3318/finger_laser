@@ -73,3 +73,39 @@ def test_partial_bends_cannot_create_a_click_in_move_mode():
             metrics=((120, 1.14), (170, 1.35), (60, 0.9), (60, 0.9))))
     assert not controller.gesture.holding
     backend.click.assert_not_called()
+
+
+@pytest.mark.parametrize("button", ["left", "right"])
+@pytest.mark.parametrize("target", [(100, 1.0), (110, 1.20), (150, 1.01)])
+def test_confirmed_bent_target_clicks_when_companion_fluctuates_near_extended(button, target):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    anchor = controller.click_anchor
+    for i in range(16):
+        # 유효한 펴짐/경계값을 번갈아 관측한다. ratio 1.10 미만도 실제 펴짐이다.
+        companion = (150, 1.07) if i % 2 == 0 else (132, 1.07)
+        states = ("bent", "extended" if i % 2 == 0 else "transition")
+        metrics = (target, companion)
+        if button == "right":
+            states, metrics = states[::-1], metrics[::-1]
+        now[0] = 0.6 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.9, 0.95), (*states, "bent", "bent"),
+                                        metrics=(*metrics, (60, 0.9), (60, 0.9))))
+        assert controller.output_position == anchor
+    backend.click.assert_called_once_with(button)
+    assert controller.last_click_position == anchor
+
+
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_actually_closing_companion_cancels_click_even_with_new_tolerance(button):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    for i in range(14):
+        states = ("bent", "transition")
+        metrics = ((100, 1.0), (124, 1.05))
+        if button == "right":
+            states, metrics = states[::-1], metrics[::-1]
+        now[0] = 0.6 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.9, 0.95), (*states, "bent", "bent"),
+                                        metrics=(*metrics, (60, 0.9), (60, 0.9))))
+    backend.click.assert_not_called()
