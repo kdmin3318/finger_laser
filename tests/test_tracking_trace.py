@@ -82,14 +82,15 @@ def test_replay_uses_last_session_when_trace_is_appended(tmp_path):
     assert result["clicks"] == []
 
 
-def test_replay_does_not_compare_coordinates_from_different_dpi_planes(tmp_path):
+@pytest.mark.parametrize("event", ["display_changed", "mapping_mode_changed"])
+def test_replay_does_not_compare_coordinates_from_different_dpi_planes(tmp_path, event):
     from hybrid.tracking import TrackingSample
     from tests.test_gestures import LEFT
     path = tmp_path / "dpi_planes.jsonl"
     trace = TrackingTrace(path, {})
     for i, geometry in enumerate(((0, 0, 1440, 900), (0, 0, 2880, 1800))):
         if i:
-            trace.write(dict(event="display_changed"))
+            trace.write(dict(event=event))
         trace.write(dict(event="frame", now=i * 0.03,
                          sample=TrackingSample(i * 0.03, (0.5, 0.5), LEFT),
                          mapping=dict(roi=(0, 0, 1, 1), geometry=geometry, homography=None),

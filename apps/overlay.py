@@ -3,7 +3,7 @@
 - 화면 전체를 덮는 투명 창을 항상 맨 위에 띄우고, 마우스 클릭은 아래 창(PPT)으로 통과시킨다.
 - 손끝 검출기: classic(기본), mediapipe(비교용), hybrid(고전 영상처리 + MediaPipe).
 - 검지 하나만 폈을 때만 점을 켜고(--no-gate 로 끔), 1€ 필터로 떨림을 줄인다.
-- --mouse는 일반 카메라 창의 손끝과 포인터를 맞춘다. --no-camera-background로 바탕화면 매핑 사용.
+- --mouse는 기존 컨트롤 창의 미리보기 손끝과 포인터를 맞춘다. C로 보정, V로 바탕화면 매핑 전환.
 - 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
   카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
 
@@ -205,11 +205,12 @@ class Tracker(threading.Thread):
             cv2.rectangle(img, p0, p1, (0, 220, 255), 3)             # 노란 ROI(화면 대응 영역)
         for x, y in (cam_pts or []):
             cv2.circle(img, (int(x * pw), int(y * ph)), 6, (0, 255, 0), -1)
-        if classic:
+        if isinstance(self.detector, ClassicDetector):
             r0, r1 = norm_rect_px(self.detector.region, pw, ph)
             cv2.rectangle(img, r0, r1, (200, 200, 200), 1)          # 손 탐색 영역
             s0, s1 = norm_rect_px(SAMPLE_BOX, pw, ph)
             cv2.rectangle(img, s0, s1, (255, 255, 0), 2)            # 하늘색 피부 샘플 상자
+        if classic:
             draw_detection(img, out, proc_to_frame(self.detector, frame.shape), scale_to_img=k)
             if getattr(out, "landmarks", None) is not None and out.tip is not None:
                 cv2.circle(img, (int(out.tip[0] * pw), int(out.tip[1] * ph)), 8, (255, 0, 255), 2)
@@ -471,6 +472,8 @@ class ControlWindow(QWidget):
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.allow_roi_edges = allow_roi_edges
         self.camera_background = camera_background
+        self.preview_alignment = camera_background is not None
+        self._calibration_restore_alignment = False
         self._background_ready = False
         self._camera_wait_started = time.perf_counter()
         self.gate, self.classic = gate, classic
@@ -508,13 +511,18 @@ class ControlWindow(QWidget):
         self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
                             "c 캘리브레이션, x 캘리브레이션 지우기"
                             + (", b 배경, s 피부색)" if classic else ")"))
-        self.video = QLabel("카메라 준비 중...")
+        # 기존 미리보기/상태 창을 유지하고 같은 미리보기 안에 포인터를 그린다.
+        self.video = camera_background if camera_background is not None else QLabel("카메라 준비 중...")
+        if camera_background is not None:
+            camera_background.setParent(self, Qt.WindowType.Widget)
+            camera_background.key_handler = self.keyPressEvent
+            tracker.want_preview = True
         self._shown_preview = self._shown_preview_size = None
         # 창 크기를 바꾸면 미리보기도 비율을 유지하며 따라 커진다(최대화 가능)
         self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.video.setMinimumSize(320, 180)
-        self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.video.setVisible(camera_background is None)
+        if camera_background is None:
+            self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status = QLabel()
         self.status.setWordWrap(True)
         lay = QVBoxLayout(self)
@@ -523,7 +531,8 @@ class ControlWindow(QWidget):
         self.shortcuts = QLabel("Space: 레이저 · P: 미리보기 · G: 검지 조건"
                                + (" · M: 마우스" if mouse_backend is not None else "")
                                + (" · B: 배경 · S: 피부색" if classic else "")
-                               + (" · C: 보정 · X: 보정 지우기" if camera_background is None else ""))
+                               + " · C: 보정 · X: 보정 지우기"
+                               + (" · V: 손끝 일치/바탕화면" if camera_background is not None else ""))
         self.shortcuts.setWordWrap(True)
         lay.addWidget(self.shortcuts)
         self.window_help = QLabel("최소화하면 계속 작동합니다. 창 닫기 또는 q는 프로그램 종료입니다.")
@@ -554,14 +563,15 @@ class ControlWindow(QWidget):
                 message = ("카메라 영상이 검게 들어옵니다. 카메라 가림/조명/다른 앱의 사용 여부를 확인하세요."
                            if preview is not None else
                            "카메라 영상을 기다리고 있습니다. 다른 앱의 카메라 사용 여부를 확인하세요."
-                           if elapsed >= 10 else "카메라 영상을 준비 중입니다… 첫 영상이 확인되면 카메라 창에 표시합니다.")
+                           if elapsed >= 10 else "카메라 영상을 준비 중입니다… 첫 영상이 확인되면 기존 미리보기에 표시합니다.")
                 self._show_camera_problem(message + "\nq: 종료")
                 return
             self.camera_background.set_frame(preview, sample.frame_size)
             if not self._background_ready:
                 self._background_ready = True
-                self.camera_background.showNormal()
-                self.overlay.hide()  # 별도 카메라 창은 영상과 레이저를 한 창에서 합성한다.
+                self.camera_background.setVisible(self.tracker.want_preview)
+                if self.preview_alignment:
+                    self.overlay.hide()
         found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
         visible = found and (active or not self.gate)
         if self.cal is not None:
@@ -580,7 +590,8 @@ class ControlWindow(QWidget):
             self.target = None
         if self.mouse is not None:
             self.mouse.update(sample,
-                              allowed=self.overlay.enabled and self.cal is None)
+                              allowed=self.overlay.enabled and self.cal is None
+                              and (not self.preview_alignment or self.tracker.want_preview))
         shared_mouse = self.mouse is not None and self.mouse.enabled and self.cal is None
         if shared_mouse:
             position = self.mouse.output_position
@@ -593,7 +604,7 @@ class ControlWindow(QWidget):
             geo = self.overlay.geometry()
             self.camera_background.set_pointer(
                 (pos.x() + geo.x(), pos.y() + geo.y()) if pos is not None else None,
-                visible and self.overlay.enabled)
+                visible and self.overlay.enabled and self.preview_alignment)
         if self.trace is not None:
             from hybrid.coordinates import map_mouse_point
             from hybrid.trace import mouse_snapshot
@@ -608,12 +619,14 @@ class ControlWindow(QWidget):
                     pass
             self.trace.write(dict(event="frame", now=self.mouse.clock() if self.mouse is not None else time.perf_counter(),
                                   sample=sample, mapping=mapping, projection=projection,
-                                  allowed=self.overlay.enabled and self.cal is None,
+                                  allowed=self.overlay.enabled and self.cal is None
+                                  and (not self.preview_alignment or self.tracker.want_preview),
                                   mouse=mouse_snapshot(self.mouse), observed_cursor=observed,
                                   display_signature=self.display_signature,
                                   expected_physical_cursor=self._expected_physical_cursor()))
 
-        if preview is not None and self.tracker.want_preview and not self.isMinimized():
+        if (self.camera_background is None and preview is not None
+                and self.tracker.want_preview and not self.isMinimized()):
             size = self.video.size()
             if preview is not self._shown_preview or size != self._shown_preview_size:
                 h, w = preview.shape[:2]
@@ -653,8 +666,8 @@ class ControlWindow(QWidget):
                 print(debug_text, flush=True)
                 self.last_debug_print = time.perf_counter()
         gate = "검지 조건 켜짐" if self.gate else "검지 조건 꺼짐"
-        if self.camera_background is not None:
-            mapping = "손끝 일치: 일반 카메라 창의 검지 끝에 커서·레이저 표시 (중지를 펴면 좌표 고정)"
+        if self.preview_alignment:
+            mapping = "손끝 일치: 미리보기 검지 끝에 커서·레이저 표시 · C: 9점 보정 · V: 바탕화면 조작"
         elif self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
         else:
@@ -668,7 +681,7 @@ class ControlWindow(QWidget):
             hud_state = self.mouse.gesture.phase if self.mouse.enabled and self.overlay.enabled else "PAUSED"
             self.camera_background.set_hud(
                 f"추적 {fps:.1f} fps{camera_text} · {hud_state} · "
-                f"L/R {self.mouse.click_counts['left']}/{self.mouse.click_counts['right']} · q: 종료 · p: 보조 미리보기 · m: 마우스 전환\n"
+                f"L/R {self.mouse.click_counts['left']}/{self.mouse.click_counts['right']} · q: 종료 · p: 미리보기 · m: 마우스 전환\n"
                 + self.mouse.instruction)
 
     def _show_camera_problem(self, message):
@@ -690,7 +703,7 @@ class ControlWindow(QWidget):
     def _mapping_context(self):
         geo = self.overlay.geometry()
         background = getattr(self, "camera_background", None)
-        if background is not None:
+        if background is not None and getattr(self, "preview_alignment", True):
             return dict(roi=(0, 0, 1, 1), geometry=background.video_geometry(), homography=None)
         info = getattr(self, "calibration_info", None) or {}
         return dict(roi=self.roi, geometry=(geo.x(), geo.y(), geo.width(), geo.height()),
@@ -749,7 +762,33 @@ class ControlWindow(QWidget):
             return None
 
     # ---- 9점 캘리브레이션 ----
+    def _set_preview_alignment(self, enabled):
+        if self.camera_background is None or self.preview_alignment == enabled:
+            return
+        self.preview_alignment = enabled
+        if not enabled and tuple(self.roi) == (0, 0, 1, 1):
+            self.roi = DEFAULT_MOUSE_ROI
+            self.allow_roi_edges = True
+            self.tracker.roi = self.roi
+        if self.mouse is not None:
+            self.mouse.reset()
+            self.mouse.motion.direct = enabled
+        self.euro.reset()
+        self.last_sample_t = self.target = None
+        self.overlay.pos = None
+        self.overlay.trail.clear()
+        self.overlay.alpha = 0.0
+        self.camera_background.set_pointer(None, False)
+        self.overlay.setVisible(not enabled)
+        if enabled:
+            self.tracker.want_preview = True
+            self.video.show()
+        if self.trace is not None:
+            self.trace.write(dict(event="mapping_mode_changed", preview_alignment=enabled))
+
     def start_calibration(self):
+        self._calibration_restore_alignment = self.preview_alignment
+        self._set_preview_alignment(False)
         geo = self.overlay.geometry()
         self.cal = dict(targets=grid_targets(geo.width(), geo.height()), cam=[], done=[], inside=False,
                         radius=CALIB_RADIUS * min(geo.width(), geo.height()),
@@ -763,6 +802,7 @@ class ControlWindow(QWidget):
         self.overlay.calib_view = None
         self.overlay.update()
         self._restore_preview_points()
+        self._set_preview_alignment(self._calibration_restore_alignment)
         self._notify(message)
 
     def _restore_preview_points(self):
@@ -836,6 +876,7 @@ class ControlWindow(QWidget):
             (DATA / "calibration_failed.json").write_text(json.dumps(record, ensure_ascii=False, indent=1),
                                                           encoding="utf-8")
             self._restore_preview_points()
+            self._set_preview_alignment(self._calibration_restore_alignment)
             self._notify(f"캘리브레이션 실패: 평균 오차 {err:.0f}px 가 너무 큽니다. 다시 해 주세요(c).")
             return
         self.homography, self.calib_err = h, err
@@ -864,10 +905,9 @@ class ControlWindow(QWidget):
         elif k in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
             self.close()
         elif k == Qt.Key.Key_C and self.cal is None:
-            if self.camera_background is None:
-                self.start_calibration()
-            else:
-                self._notify("이 모드는 화면에 보이는 영상의 손끝 좌표를 그대로 사용합니다.")
+            self.start_calibration()
+        elif k == Qt.Key.Key_V and self.cal is None and self.camera_background is not None:
+            self._set_preview_alignment(not self.preview_alignment)
         elif k == Qt.Key.Key_X and self.cal is None:
             self.clear_calibration()
         elif k == Qt.Key.Key_Space:
@@ -878,7 +918,8 @@ class ControlWindow(QWidget):
                 self.video.setVisible(self.tracker.want_preview)
             if not self.tracker.want_preview:
                 self._shown_preview = None
-                self.video.setText("미리보기 꺼짐 (p 로 다시 켜기)")
+                if self.camera_background is None:
+                    self.video.setText("미리보기 꺼짐 (p 로 다시 켜기)")
         elif k == Qt.Key.Key_G:
             self.gate = not self.gate
         elif k == Qt.Key.Key_M and self.mouse is not None:
@@ -918,7 +959,7 @@ def parse_args(argv=None):
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     ap.add_argument("--camera-background", action=argparse.BooleanOptionalAction, default=None,
-                    help="일반 카메라 창의 보이는 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, 전체 화면 사용 안 함)")
+                    help="기존 미리보기의 검지 끝에 커서를 맞춤 (마우스 기본: 켜짐, C 보정/V 바탕화면 전환)")
     ap.add_argument("--camera-width", type=int, help="요청 카메라 폭 (마우스 기본 960, classic 기본 1280)")
     ap.add_argument("--camera-height", type=int, help="요청 카메라 높이 (마우스 기본 540, classic 기본 720)")
     ap.add_argument("--camera-fps", type=float, help="요청 촬영 FPS (마우스 기본 30, 실제 지원 여부는 장치 설정 확인)")
@@ -1017,7 +1058,7 @@ def main():
     tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking or trace is not None,
                       camera_options=camera_options, preview_details=not args.camera_background)
     tracker.want_background = args.camera_background
-    tracker.want_preview = not args.camera_background
+    tracker.want_preview = True
     tracker.start()
     background = None
     if args.camera_background:
@@ -1036,12 +1077,9 @@ def main():
                             allow_roi_edges=args.allow_roi_edges, camera_background=background)
     # 메뉴가 화면 아래로 잘리지 않도록 컨트롤 창을 화면 안쪽 위에 배치한다.
     avail = screen.availableGeometry()
-    control_width = min(440 if background is not None else 720, avail.width() - 32)
-    control.resize(control_width, min(280 if background is not None else 600, avail.height() - 64))
+    control_width = min(720, avail.width() - 32)
+    control.resize(control_width, min(600, avail.height() - 64))
     control.move(avail.right() - control_width - 16, avail.top() + 24)
-    if background is not None:
-        background.key_handler = control.keyPressEvent
-        background.close_handler = control.close
     control.show()
 
     # Qt 이벤트 루프 중에도 터미널 Ctrl+C 로 끌 수 있게

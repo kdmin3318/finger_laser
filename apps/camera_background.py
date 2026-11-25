@@ -83,12 +83,13 @@ class CameraBackground(QWidget):
             origin = self.mapToGlobal(QPoint(0, 0))
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawImage(QRect(x - origin.x(), y - origin.y(), w, h), self.image)
-        painter.fillRect(QRect(0, 0, self.width(), 48), QColor(0, 0, 0, 140))
-        painter.setPen(Qt.GlobalColor.white)
-        painter.setFont(QFont("Malgun Gothic", 10))
-        painter.drawText(QRect(10, 4, self.width() - 20, 42),
-                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
-                         self.hud)
+        if self.isWindow():
+            painter.fillRect(QRect(0, 0, self.width(), 48), QColor(0, 0, 0, 140))
+            painter.setPen(Qt.GlobalColor.white)
+            painter.setFont(QFont("Malgun Gothic", 10))
+            painter.drawText(QRect(10, 4, self.width() - 20, 42),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+                             self.hud)
         if self.pointer_visible and self.pointer is not None:
             origin = self.mapToGlobal(QPoint(0, 0))
             point = QPointF(self.pointer[0] - origin.x(), self.pointer[1] - origin.y())

@@ -38,6 +38,10 @@ def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkey
     control = ControlWindow(tracker, laser, (0, 0, 1, 1), mouse_backend=backend, camera_background=background)
     control.timer.stop()
     control.show()
+    app.processEvents()
+    assert control.video is background and background.parentWidget() is control
+    assert not background.isWindow()
+    assert "C:" in control.shortcuts.text() and "X:" in control.shortcuts.text()
     now = [100.0]
     control.mouse.clock = lambda: now[0]
     w, h = frame_size
@@ -65,8 +69,8 @@ def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkey
         assert not laser.isVisible()  # 전체 화면 위에 별도 투명 창을 덮지 않는다.
     for _ in range(10):
         publish((0.5, 0.5))
-    background.move(42, 80)
-    background.resize(700, 450)
+    control.move(42, 80)
+    control.resize(700, 650)
     app.processEvents()
     publish((0.5, 0.5))
     vx, vy, vw, vh = background.video_geometry()
@@ -79,9 +83,107 @@ def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkey
     assert control.mouse.last_click_position == anchor
     backend.click.assert_called_once_with(button)
     control.deleteLater()
-    background.deleteLater()
     laser.deleteLater()
     app.processEvents()
+
+
+@pytest.fixture
+def embedded_control(monkeypatch, tmp_path):
+    import time
+    from apps import overlay
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(overlay, "CALIB_PATH", tmp_path / "calibration.json")
+    monkeypatch.setattr(overlay, "DATA", tmp_path)
+    app = QApplication.instance() or QApplication([])
+    screen = SimpleNamespace(geometry=lambda: QRect(0, 0, 1440, 900))
+    background, laser = CameraBackground(screen), LaserOverlay(screen)
+    tracker = Tracker((0, 0, 1, 1), ClassicDetector)
+    tracker.detector = ClassicDetector()
+    window = ControlWindow(tracker, laser, (0, 0, 1, 1), mouse_backend=Mock(), camera_background=background)
+    window.timer.stop()
+    window.show()
+    app.processEvents()
+    now = time.perf_counter()
+    tracker.camera_ready = True
+    tracker.preview = np.full((480, 640, 3), 80, np.uint8)
+    tracker.tip, tracker.tip_time, tracker.active = (0.5, 0.5), now, True
+    tracker.interaction = (now, tracker.tip, LEFT)
+    tracker.tracking_sample = TrackingSample(*tracker.interaction, frame_size=(640, 480))
+    window.mouse.clock = lambda: now
+    window.tick()
+    yield window, tracker, overlay.CALIB_PATH
+    window.deleteLater()
+    laser.deleteLater()
+    app.processEvents()
+
+
+def press(window, key):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    window.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+
+
+def test_original_c_key_opens_nine_targets_and_escape_restores_fingertip_view(embedded_control):
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    saved.write_text("untouched previous calibration", encoding="utf-8")
+    press(window, Qt.Key.Key_C)
+    assert window.cal is not None and len(window.cal["targets"]) == 9
+    assert window.overlay.calib_view is not None and window.overlay.isVisible()
+    assert not window.preview_alignment and not window.mouse.motion.direct
+    assert window.mouse.output_position is None and window.mouse.click_anchor is None
+    window.tick()
+    window.mouse.backend.click.assert_not_called()
+    assert window.video.isVisible()
+    press(window, Qt.Key.Key_Escape)
+    assert window.cal is None and window.overlay.calib_view is None
+    assert window.preview_alignment and window.mouse.motion.direct
+    assert not window.overlay.isVisible() and not tracker.stop_event.is_set()
+    assert saved.read_text(encoding="utf-8") == "untouched previous calibration"
+
+
+def test_original_calibration_save_clear_and_view_switch_preserve_mapping(embedded_control):
+    import json
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    press(window, Qt.Key.Key_C)
+    gx, gy, width, height = window.display_signature[:4]
+    x0, y0, x1, y1 = window.roi
+    window.cal["cam"] = [(x0 + x / width * (x1 - x0), y0 + y / height * (y1 - y0))
+                         for x, y in window.cal["targets"]]
+    window._finish_calibration()
+    assert window.cal is None and window.homography is not None
+    assert not window.preview_alignment and window.use_saved_calibration
+    record = json.loads(saved.read_text(encoding="utf-8"))
+    assert record["width"] == 1440 and record["height"] == 900
+    assert record["screen_coordinate_space"] == "qt_logical_local"
+    assert len(record["cam"]) == len(record["targets"]) == 9
+    center = ((x0 + x1) / 2, (y0 + y1) / 2)
+    assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
+    previous = saved.read_bytes()
+    press(window, Qt.Key.Key_V)
+    assert window.preview_alignment and window.homography is not None
+    assert window._mapping_context()["homography"] is None
+    press(window, Qt.Key.Key_V)
+    assert not window.preview_alignment and window.homography is not None
+    assert window._mouse_point(center) == pytest.approx((720, 450), abs=0.01)
+    assert saved.read_bytes() == previous
+    press(window, Qt.Key.Key_X)
+    assert window.homography is None and not saved.exists()
+
+
+def test_preview_toggle_keeps_original_ui_and_does_not_move_to_hidden_fingertip(embedded_control):
+    from PySide6.QtCore import Qt
+    window, tracker, saved = embedded_control
+    press(window, Qt.Key.Key_P)
+    assert not tracker.want_preview and window.video.isHidden()
+    window.tick()
+    assert window.mouse.output_position is None
+    assert window.isVisible() and not tracker.stop_event.is_set()
+    press(window, Qt.Key.Key_P)
+    assert tracker.want_preview and not window.video.isHidden()
+    window.tick()
+    assert window.mouse.output_position is not None
 
 
 def test_camera_startup_and_failure_never_cover_desktop_with_empty_fullscreen(monkeypatch, tmp_path):
