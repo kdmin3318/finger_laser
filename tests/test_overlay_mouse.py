@@ -275,7 +275,7 @@ def test_mouse_default_does_not_load_an_existing_calibration(control, monkeypatc
 
 @pytest.mark.parametrize("options,roi,ignored", [
     ([], overlay.POINT_ROI, False),
-    (["--mouse", "--detector", "hybrid"], (0, 0, 1, 1), True),
+    (["--mouse", "--detector", "hybrid"], overlay.DEFAULT_MOUSE_ROI, True),
     (["--mouse", "--detector", "hybrid", "--use-calibration", "--no-camera-background"], overlay.DEFAULT_MOUSE_ROI, False),
     (["--mouse", "--detector", "hybrid", "--no-camera-background", "--roi", "0.2", "0.1", "0.8", "0.9"], (0.2, 0.1, 0.8, 0.9), True),
     (["--ignore-calibration"], overlay.POINT_ROI, True),
@@ -327,3 +327,51 @@ def test_default_workspace_continuously_reaches_bottom_right_without_roi_rejecti
     assert positions[-1] == (1439, 899)
     assert all(0 <= b[0] - a[0] <= 25 and 0 <= b[1] - a[1] <= 25 for a, b in zip(positions, positions[1:]))
     window.mouse.backend.click.assert_not_called()
+
+
+def test_restored_menu_buttons_dispatch_existing_controls(control):
+    window, tracker, now = control
+    for key in (Qt.Key.Key_Space, Qt.Key.Key_P, Qt.Key.Key_G, Qt.Key.Key_M,
+                Qt.Key.Key_B, Qt.Key.Key_S, Qt.Key.Key_C, Qt.Key.Key_X):
+        assert window.action_buttons[key].text()
+    window.action_buttons[Qt.Key.Key_B].click()
+    window.action_buttons[Qt.Key.Key_S].click()
+    assert tracker.commands == ["bg", "skin"]
+    window.action_buttons[Qt.Key.Key_M].click()
+    assert not window.mouse.enabled
+    window.action_buttons[Qt.Key.Key_M].click()
+    assert window.mouse.enabled
+
+
+def test_minimizing_menu_keeps_tracking_and_desktop_mouse_control_running(control):
+    window, tracker, now = control
+    app = QApplication.instance()
+    window.show()
+    frames(window, tracker, now, LEFT, 10)
+    initial = window.mouse.output_position
+    window.timer.start(16)
+    window.minimize_button.click()
+    app.processEvents()
+    assert window.isMinimized() and window.timer.isActive()
+    assert not tracker.stop_event.is_set() and window.mouse.enabled
+    for _ in range(10):
+        now[0] += 0.03
+        tracker.tip, tracker.tip_time, tracker.active = (0.88, 0.3), now[0], True
+        tracker.interaction = (now[0], tracker.tip, LEFT)
+        window.tick()
+    assert window.mouse.output_position[0] > initial[0]
+    assert "최소화" in window.window_help.text() and "종료" in window.window_help.text()
+    window.timer.stop()
+
+
+def test_closing_menu_stops_tracking_and_mouse_output(control, monkeypatch):
+    window, tracker, now = control
+    frames(window, tracker, now, LEFT, 10)
+    quit_app = Mock()
+    monkeypatch.setattr(QApplication, "quit", quit_app)
+    window.timer.start(16)
+    window.close()
+    assert tracker.stop_event.is_set()
+    assert window.mouse.output_position is None
+    assert not window.timer.isActive()
+    quit_app.assert_called_once()

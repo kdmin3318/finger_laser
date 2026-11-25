@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
@@ -19,7 +19,8 @@ def camera_viewport(geometry, frame_size):
 
 class CameraBackground(QWidget):
     def __init__(self, screen):
-        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
+        super().__init__(None, Qt.WindowType.Window)
+        self.setWindowTitle("카메라 보기 — 창 모드")
         if sys.platform == "win32" and "Malgun Gothic" not in QFontDatabase.families():
             # offscreen 환경에서도 Windows의 기존 글꼴을 읽어 한글 HUD를 표시한다.
             font = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "malgun.ttf"
@@ -28,8 +29,9 @@ class CameraBackground(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         if hasattr(screen, "geometryChanged"):
             self.setScreen(screen)
-            screen.geometryChanged.connect(lambda *_: self.setGeometry(screen.geometry()))
-        self.setGeometry(screen.geometry())
+        r = screen.geometry()
+        w, h = min(960, round(r.width() * 0.7)), min(600, round(r.height() * 0.7))
+        self.setGeometry(r.x() + (r.width() - w) // 2, r.y() + (r.height() - h) // 2, w, h)
         self.frame = self.image = self.frame_size = None
         self.hud = "카메라 준비 중… (q: 종료)"
         self.key_handler = self.close_handler = None
@@ -69,8 +71,8 @@ class CameraBackground(QWidget):
         self.update()
 
     def video_geometry(self, frame_size=None):
-        r = self.geometry()
-        return camera_viewport((r.x(), r.y(), r.width(), r.height()),
+        origin = self.mapToGlobal(QPoint(0, 0))
+        return camera_viewport((origin.x(), origin.y(), self.width(), self.height()),
                                frame_size or self.frame_size or (16, 9))
 
     def paintEvent(self, event):
@@ -78,8 +80,9 @@ class CameraBackground(QWidget):
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self.image is not None:
             x, y, w, h = self.video_geometry()
+            origin = self.mapToGlobal(QPoint(0, 0))
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(QRect(x - self.x(), y - self.y(), w, h), self.image)
+            painter.drawImage(QRect(x - origin.x(), y - origin.y(), w, h), self.image)
         painter.fillRect(QRect(0, 0, self.width(), 48), QColor(0, 0, 0, 140))
         painter.setPen(Qt.GlobalColor.white)
         painter.setFont(QFont("Malgun Gothic", 10))
@@ -87,7 +90,8 @@ class CameraBackground(QWidget):
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
                          self.hud)
         if self.pointer_visible and self.pointer is not None:
-            point = QPointF(self.pointer[0] - self.x(), self.pointer[1] - self.y())
+            origin = self.mapToGlobal(QPoint(0, 0))
+            point = QPointF(self.pointer[0] - origin.x(), self.pointer[1] - origin.y())
             glow = QRadialGradient(point, 34)
             glow.setColorAt(0, QColor(255, 30, 10, 240))
             glow.setColorAt(0.3, QColor(255, 0, 0, 150))
