@@ -23,6 +23,7 @@ def test_normalized_to_qt_to_native_at_supported_scales(monkeypatch, dpr, logica
     screen = SimpleNamespace(geometry=lambda: QRect(*geometry), devicePixelRatio=lambda: dpr)
     backend = WindowsMouseBackend.__new__(WindowsMouseBackend)
     backend.screen = screen
+    backend._physical_target = Mock(return_value=None)
     setter = Mock()
     monkeypatch.setattr(QCursor, "setPos", setter)
     middle = map_mouse_point((0.5, 0.5), (0, 0, 1, 1), geometry)

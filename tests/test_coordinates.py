@@ -70,6 +70,7 @@ def test_native_backend_passes_explicit_screen_and_logical_coordinates(monkeypat
     from hybrid.windows_mouse import WindowsMouseBackend
     backend = WindowsMouseBackend.__new__(WindowsMouseBackend)
     backend.screen = SimpleNamespace(geometry=lambda: QRect(-1440, 0, 1440, 900), devicePixelRatio=lambda: 2.0)
+    backend._physical_target = Mock(return_value=None)
     setter = Mock()
     monkeypatch.setattr(QCursor, "setPos", setter)
     backend.move_to(-720, 450)

@@ -107,7 +107,7 @@ def test_pause_clears_lock_and_pending_click(pause):
 
 
 @pytest.mark.parametrize("operation", ["move_to", "click"])
-def test_os_failure_pauses_mouse_without_crashing_tracking(operation):
+def test_os_failures_handle_click_and_movement_separately(operation):
     controller, backend, now = setup_controller()
     if operation == "move_to":
         backend.move_to.side_effect = OSError("input denied")
@@ -115,9 +115,30 @@ def test_os_failure_pauses_mouse_without_crashing_tracking(operation):
     if operation == "click":
         backend.click.side_effect = OSError("input denied")
         feed(controller, now, LEFT_CLICK, 0.6, 20)
-    assert not controller.enabled
-    assert controller.error == "input denied"
-    assert controller.position is None
+    if operation == "click":
+        assert controller.enabled and controller.click_error == "input denied"
+        assert controller.error is None and controller.position == (500, 400)
+        feed(controller, now, BENT, 1.2, 10)
+        feed(controller, now, LEFT, 1.5, 20, tip=(.9, .8))
+        assert controller.tracking_state == "tracking" and controller.output_position != (500, 400)
+    else:
+        assert not controller.enabled
+        assert controller.error == "input denied"
+        assert controller.position is None
+
+
+def test_click_failure_keeps_movement_enabled_and_can_retry_after_rearming():
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    backend.click.side_effect = [OSError("first click denied"), None]
+    feed(controller, now, LEFT_CLICK, .6, 10)
+    assert controller.enabled and controller.click_error == "first click denied"
+    assert controller.click_counts == {"left": 0, "right": 0}
+    feed(controller, now, RIGHT, .9, 10)
+    feed(controller, now, LEFT_CLICK, 1.2, 10)
+    assert controller.enabled and controller.error is None and controller.click_error is None
+    assert controller.click_counts == {"left": 1, "right": 0}
+    assert backend.click.call_count == 2
 
 
 @pytest.mark.parametrize("status,source", [("lost", "none"), ("coasting", "held"), ("fallback", "classic")])

@@ -53,6 +53,7 @@ def mouse_snapshot(mouse):
     if mouse is None:
         return None
     return dict(enabled=mouse.enabled, motion=mouse.tracking_state, phase=mouse.gesture.phase,
+                error=mouse.error, click_error=mouse.click_error,
                 gesture_state=mouse.gesture.state.name, locked=mouse.gesture.holding, ready=mouse.gesture.ready,
                 gesture_pose=mouse.gesture.effective_states, pose_rule=mouse.gesture.pose_rule,
                 recovering=mouse.motion.recovering,

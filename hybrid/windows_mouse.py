@@ -41,14 +41,35 @@ def click_inputs(button):
 
 
 class WindowsMouseBackend:
-    def __init__(self, screen=None):
+    def __init__(self, screen=None, user32=None):
         if sys.platform != "win32":
             raise RuntimeError("--mouse는 Windows에서 지원합니다.")
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = ctypes.WinDLL("user32", use_last_error=True) if user32 is None else user32
         self.send_input = user32.SendInput
         self.send_input.argtypes = (ctypes.c_uint32, ctypes.POINTER(_Input), ctypes.c_int)
         self.send_input.restype = ctypes.c_uint32
         self.screen = screen
+        from ctypes import wintypes
+        self.get_physical = user32.GetPhysicalCursorPos
+        self.get_physical.argtypes, self.get_physical.restype = (ctypes.POINTER(wintypes.POINT),), wintypes.BOOL
+        self.set_physical = user32.SetPhysicalCursorPos
+        self.set_physical.argtypes, self.set_physical.restype = (ctypes.c_int, ctypes.c_int), wintypes.BOOL
+        self._mapping_signature = self._native_mapping = None
+
+    def _physical_target(self, screen, x, y):
+        from hybrid.dpi import logical_to_native, screen_signature, windows_dpi_state
+        signature = (screen.name(), *screen_signature(screen))
+        if signature != self._mapping_signature:
+            self._mapping_signature, self._native_mapping = signature, None
+            state = windows_dpi_state()
+            if state.get("native_geometry_units") == "physical":
+                monitor = next((m for m in state["monitors"] if m["name"] == screen.name()), None)
+                if monitor is not None:
+                    self._native_mapping = (signature[1:5], monitor["geometry"], signature[5])
+        if self._native_mapping is None:
+            return None
+        logical, native, dpr = self._native_mapping
+        return logical_to_native((x, y), logical, native, dpr)
 
     def move_to(self, x, y):
         from PySide6.QtCore import QPoint
@@ -58,6 +79,17 @@ class WindowsMouseBackend:
         if screen is None or not screen.geometry().contains(QPoint(x, y)):
             raise ValueError("커서 좌표가 선택한 Qt 화면 밖입니다.")
         QCursor.setPos(screen, x, y)
+        # Qt 요청은 반환값이 없다. 네이티브 위치가 그대로면 검증된 DPI
+        # 변환으로 보완해 레이저만 움직이고 실제 커서가 남는 경우를 막는다.
+        target = self._physical_target(screen, x, y)
+        if target is not None:
+            from ctypes import wintypes
+            observed = wintypes.POINT()
+            if not self.get_physical(ctypes.byref(observed)):
+                raise OSError(f"Windows 커서 위치 조회 실패 (오류 {ctypes.get_last_error()})")
+            if abs(observed.x - target[0]) > 1 or abs(observed.y - target[1]) > 1:
+                if not self.set_physical(*target):
+                    raise OSError(f"Windows 커서 이동 실패 (오류 {ctypes.get_last_error()})")
 
     def click(self, button):
         events = click_inputs(button)

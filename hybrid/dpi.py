@@ -69,7 +69,7 @@ def screen_signature(screen):
 
 
 def logical_to_native(point, logical_geometry, native_geometry, dpr):
-    """진단용 물리 좌표 예측값. 입력에는 사용하지 않고 QCursor에는 논리 좌표를 전달한다."""
+    """검증한 모니터별 물리 좌표. Qt 출력 확인과 네이티브 이동 보완에 사용한다."""
     x, y = point
     lx, ly, width, height = logical_geometry
     nx, ny, nw, nh = native_geometry

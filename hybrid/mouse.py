@@ -19,7 +19,7 @@ class MouseController:
         self.history = StablePointerHistory()
         self.click_counts = {"left": 0, "right": 0}
         self.last_click_position = None
-        self.enabled, self.error = True, None
+        self.enabled, self.error, self.click_error = True, None, None
         self.reset()
 
     def reset(self):
@@ -39,7 +39,7 @@ class MouseController:
         return self.click_anchor if self.gesture.holding else self.motion.position
 
     def set_enabled(self, enabled):
-        self.enabled, self.error = enabled, None
+        self.enabled, self.error, self.click_error = enabled, None, None
         self.reset()
 
     def release_lock(self):
@@ -160,9 +160,14 @@ class MouseController:
                     self.history.clear()
             if event in ("left", "right") and self.click_anchor is not None:
                 self.backend.move_to(*self.click_anchor)
-                self.backend.click(event)
-                self.click_counts[event] += 1
-                self.last_click_position = self.click_anchor
+                try:
+                    self.backend.click(event)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    self.click_error = str(exc)
+                else:
+                    self.click_error = None
+                    self.click_counts[event] += 1
+                    self.last_click_position = self.click_anchor
         except (OSError, RuntimeError, ValueError) as exc:
             self.enabled, self.error = False, str(exc)
             self.reset()
