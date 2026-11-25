@@ -6,7 +6,11 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"
+if getattr(sys, "frozen", False):
+    # 패키징한 .app 안은 다시 빌드하면 지워지므로 사용자 폴더에 저장한다
+    DATA = Path.home() / "Library" / "Application Support" / "FingerLaser"
+else:
+    DATA = ROOT / "data"
 SKIN_PATH = DATA / "skin_hist.npy"
 # 노트북 웹캠은 얼굴이 가운데를 차지하므로, 오른손을 얼굴 오른쪽 옆(거울 화면의 오른쪽 띠)에서 쓴다.
 # 2026-11-14 점검 세션에서 이 배치로 재현율 93%, 오검출 0% (apps.replay_eval).

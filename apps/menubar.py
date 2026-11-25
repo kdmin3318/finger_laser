@@ -1,0 +1,668 @@
+"""메뉴바 앱: 창 없이 메뉴바 아이콘 하나로 손끝 레이저 포인터를 켜고 끈다.
+
+- 메뉴: 상태, 레이저/슬라이드 넘기기/판서 켜기·끄기, 일시정지(⌃⌥P, 앱이 앞에 없어도 됨),
+  배경 다시 저장, 다시 캘리브레이션, 설정, 처음 설정 마법사, 종료
+- 설정 창: 카메라 선택과 미리보기, 포인터 색·크기, 떨림 보정, 꼬집기 민감도, 발표 화면, 로그인 시 자동 실행
+- 첫 실행 마법사: 카메라·손쉬운 사용 권한 → 배경·피부색 → 9점 캘리브레이션 → 제스처 연습
+
+검출과 제스처는 apps.overlay 의 Tracker, LaserOverlay, ControlWindow 를 그대로 쓴다(ControlWindow 는 숨겨서
+상태 계산만 맡긴다). 실행: python -m apps.menubar
+"""
+import signal
+import sys
+import time
+
+from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                               QMenu, QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
+                               QWizard, QWizardPage)
+
+from apps import macos
+from apps.common import DEFAULT_REGION, POINT_ROI, ROOT, SKIN_PATH
+from apps.overlay import LOST_TIMEOUT, ControlWindow, LaserOverlay, Tracker, load_calibration
+from apps.settings import LASER_COLORS, Settings, euro_params, pinch_thresholds
+from pointer.detector import ClassicDetector
+from pointer.draw import DrawGesture
+from pointer.filters import OneEuro2D
+from pointer.segment import SkinModel
+from pointer.swipe import SwipeGesture
+
+APP_NAME = "Finger Laser"
+HOTKEY_TEXT = "⌃⌥P"
+CAMERA_RETRY = 3.0      # 카메라가 안 열렸을 때 다시 시도하는 간격(s)
+
+
+def make_detector():
+    det = ClassicDetector(region=DEFAULT_REGION, pinch=True)   # 판서를 켜고 끌 수 있게 항상 두 끝도 찾는다
+    if SKIN_PATH.exists():
+        det.skin = SkinModel.load(SKIN_PATH)
+    return det
+
+
+def tray_icon(paused=False):
+    """메뉴바용 흑백(template) 아이콘: 레이저 점. 일시정지면 빈 원."""
+    size = 44   # 레티나 22pt
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(Qt.GlobalColor.black, 4))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(6, 6, 32, 32)
+    if not paused:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(Qt.GlobalColor.black)
+        p.drawEllipse(15, 15, 14, 14)
+    p.end()
+    pix.setDevicePixelRatio(2)
+    icon = QIcon(pix)
+    icon.setIsMask(True)
+    return icon
+
+
+class Controller(ControlWindow):
+    """숨겨진 ControlWindow. 알림을 메뉴에도 보여 주려고 _notify 만 가로챈다."""
+
+    def __init__(self, tracker, overlay, on_notice):
+        super().__init__(tracker, overlay, POINT_ROI, gate=True, classic=True)
+        self.on_notice = on_notice
+
+    def _notify(self, text, seconds=5):
+        super()._notify(text, seconds)
+        self.on_notice(text, seconds)
+
+
+class MenuBarApp(QObject):
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.settings = Settings.load()
+        self.practice = False           # 마법사 연습 중에는 슬라이드 키를 실제로 보내지 않는다
+        self.preview_users = 0
+        self.bg_requested = False
+        self.last_retry = time.perf_counter()
+        self.notice, self.notice_until = "", 0.0
+        self.settings_window = self.wizard = None
+
+        self.overlay = LaserOverlay(self._screen())
+        self.overlay.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        self.overlay.show()
+        macos.float_over_fullscreen(self.overlay.winId())
+        self.tracker = self._new_tracker()
+        self.controller = Controller(self.tracker, self.overlay, self._on_notice)
+        self.apply_settings()
+
+        self.icons = {False: tray_icon(False), True: tray_icon(True)}
+        self.tray = QSystemTrayIcon(self.icons[False], self)
+        self.tray.setToolTip(APP_NAME)
+        self.menu = QMenu()
+        self._build_menu()
+        self.tray.setContextMenu(self.menu)
+        self.tray.show()
+
+        self.hotkeys = macos.GlobalHotKeys()
+        self.hotkey_ok = self.hotkeys.register(macos.KEY_P, macos.CONTROL | macos.OPTION, self.toggle_pause)
+        if not self.hotkey_ok:
+            self.pause_action.setText("일시정지")
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(300)
+        if not self.settings.onboarded:
+            QTimer.singleShot(500, self.show_wizard)
+
+    # ---- 구성 요소 ----
+    def _screen(self):
+        for s in QGuiApplication.screens():
+            if s.name() == self.settings.screen:
+                return s
+        return QGuiApplication.primaryScreen()
+
+    def _new_tracker(self, old=None):
+        tracker = Tracker(POINT_ROI, make_detector, camera=self.settings.camera)
+        tracker.want_preview = self.preview_users > 0
+        if old is not None:
+            tracker.calib_cam_pts = old.calib_cam_pts
+        if self.settings.swipe:
+            tracker.swipe = SwipeGesture()
+        tracker.start()
+        self.bg_requested = False
+        return tracker
+
+    def restart_camera(self):
+        old = self.tracker
+        self.controller._cancel_pinch()
+        old.stop_event.set()
+        old.join(timeout=2)
+        self.tracker = self._new_tracker(old)
+        self.controller.tracker = self.tracker
+        self.last_retry = time.perf_counter()
+
+    def apply_settings(self):
+        """설정 값을 오버레이와 제스처에 반영한다(재시작 없이)."""
+        st, c, ov = self.settings, self.controller, self.overlay
+        ov.color = QColor(st.laser_color)
+        ov.size = st.laser_size
+        ov.show_dot = st.laser
+        cutoff, beta = euro_params(st.smoothing)
+        c.euro = OneEuro2D(min_cutoff=cutoff, beta=beta)
+        want_draw = st.draw and st.laser
+        if want_draw and c.draw is None:
+            c.draw = DrawGesture()
+        elif not want_draw and c.draw is not None:
+            c._cancel_pinch()
+            c.draw = None
+        if c.draw is not None:
+            c.draw.pinch.OPEN, c.draw.pinch.CLOSE = pinch_thresholds(st.pinch_sensitivity)
+        c.swipe_mode = ("mock" if self.practice else "keys") if st.swipe else "off"
+        with self.tracker.lock:
+            if st.swipe and self.tracker.swipe is None:
+                self.tracker.swipe = SwipeGesture()
+            elif not st.swipe:
+                self.tracker.swipe = None
+
+    def set_screen(self, name):
+        self.settings.screen = name
+        self.overlay.setGeometry(self._screen().geometry())
+        c = self.controller
+        c._cancel_pinch()
+        c.homography, info = load_calibration(self.overlay.width(), self.overlay.height())
+        c.calib_err = info["mean_err_px"] if info else None
+        self.tracker.calib_cam_pts = info["cam"] if info else None
+
+    def use_preview(self, on):
+        self.preview_users = max(0, self.preview_users + (1 if on else -1))
+        self.tracker.want_preview = self.preview_users > 0
+
+    # ---- 메뉴 ----
+    def _build_menu(self):
+        m = self.menu
+        self.status_action = m.addAction("카메라 준비 중...")
+        self.status_action.setEnabled(False)
+        self.notice_action = m.addAction("")
+        self.notice_action.setEnabled(False)
+        self.notice_action.setVisible(False)
+        m.addSeparator()
+        self.laser_action = self._toggle("레이저 포인터", "laser")
+        self.swipe_action = self._toggle("슬라이드 넘기기 (손바닥 스와이프)", "swipe")
+        self.draw_action = self._toggle("판서 (꼬집어서 그리기)", "draw")
+        self.undo_action = m.addAction("판서 되돌리기", lambda: self.overlay.undo_ink())
+        self.clear_action = m.addAction("판서 모두 지우기", lambda: self.overlay.clear_ink())
+        m.addSeparator()
+        self.pause_action = m.addAction(f"일시정지\t{HOTKEY_TEXT}", self.toggle_pause)
+        self.pause_action.setCheckable(True)
+        m.addSeparator()
+        m.addAction("배경 다시 저장 (손을 화면 밖으로)", self.capture_background)
+        self.calib_action = m.addAction("다시 캘리브레이션", self.toggle_calibration)
+        m.addAction("설정...", self.show_settings)
+        m.addAction("처음 설정 마법사...", self.show_wizard)
+        m.addSeparator()
+        m.addAction(f"{APP_NAME} 종료", self.quit)
+        m.aboutToShow.connect(self.refresh)
+
+    def _toggle(self, text, key):
+        action = self.menu.addAction(text)
+        action.setCheckable(True)
+        action.setChecked(getattr(self.settings, key))
+        action.toggled.connect(lambda on, k=key: self.set_option(k, on))
+        return action
+
+    def set_option(self, key, on):
+        if getattr(self.settings, key) == on:
+            return
+        setattr(self.settings, key, on)
+        if key == "swipe" and on and not macos.accessibility_trusted():
+            macos.accessibility_trusted(prompt=True)
+            self._on_notice("슬라이드 넘기기는 손쉬운 사용 권한이 필요합니다. 허용한 뒤 다시 켜 주세요.", 15)
+        self.settings.save()
+        self.apply_settings()
+        self.refresh()
+
+    def toggle_pause(self):
+        c = self.controller
+        if c.cal is not None:            # 캘리브레이션 중에는 단축키가 취소 역할
+            c.cancel_calibration()
+            return
+        c._cancel_pinch()
+        self.overlay.enabled = not self.overlay.enabled
+        self.refresh()
+
+    def toggle_calibration(self):
+        c = self.controller
+        if c.cal is not None:
+            c.cancel_calibration()
+        else:
+            c._cancel_pinch()
+            self.overlay.enabled = True
+            c.start_calibration()
+        self.refresh()
+
+    def capture_background(self, delay=2.0):
+        self._on_notice(f"{delay:.0f}초 뒤 배경을 저장합니다. 손을 카메라 밖으로 빼 주세요.", delay + 2)
+        QTimer.singleShot(int(delay * 1000), lambda: self.tracker.commands.append("bg"))
+
+    def capture_skin(self):
+        self.tracker.commands.append("skin")
+        self._on_notice("피부색을 저장했습니다.", 4)
+
+    def _on_notice(self, text, seconds=5):
+        self.notice, self.notice_until = text, time.perf_counter() + seconds
+        self.refresh()
+
+    def status_text(self):
+        t = self.tracker
+        tip, tip_time, active, _, fps, _ = t.latest()
+        if t.error:
+            status = macos.camera_status()
+            if status in (0, 1, 2):
+                return f"카메라 권한 {macos.CAMERA_STATUS[status]}: 설정 > 개인정보 보호 > 카메라"
+            return f"오류: {t.error}"
+        if fps < 0.5:
+            return "카메라 준비 중..."
+        if self.controller.cal is not None:
+            return "캘리브레이션 중 (⌃⌥P 또는 메뉴에서 취소)"
+        if not self.overlay.enabled:
+            return "일시정지됨"
+        if t.bg_capturing:
+            return "배경 저장 중... 손을 빼 주세요"
+        found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
+        hand = "검지 인식" if found and active else ("손 인식" if found else "손 없음")
+        if self.controller.draw is not None and self.controller.draw.pen:
+            hand = "판서 중"
+        return f"작동 중 · {hand} · {fps:.0f} fps"
+
+    def refresh(self):
+        t, now = self.tracker, time.perf_counter()
+        # 카메라가 열리면 처음 한 번 배경을 자동으로 저장한다(배경이 없으면 오검출이 많다)
+        if not self.bg_requested and t.fps > 0.5 and t.detector is not None:
+            self.bg_requested = True
+            if not t.detector.bg.ready:
+                t.commands.append("bg")
+        # 처음 실행 때 macOS 가 카메라 권한을 묻는 동안 열기에 실패한다. 허용되면 다시 연다
+        if t.error and now - self.last_retry > CAMERA_RETRY and macos.camera_status() in (3, None):
+            if not t.is_alive():
+                self.restart_camera()
+        self.status_action.setText(self.status_text())
+        notice = self.notice if now < self.notice_until else ""
+        self.notice_action.setText(notice)
+        self.notice_action.setVisible(bool(notice))
+        st = self.settings
+        for action, key in ((self.laser_action, "laser"), (self.swipe_action, "swipe"), (self.draw_action, "draw")):
+            action.blockSignals(True)
+            action.setChecked(getattr(st, key))
+            action.blockSignals(False)
+        self.draw_action.setEnabled(st.laser)
+        self.undo_action.setEnabled(bool(self.overlay.undo_stack))
+        self.clear_action.setEnabled(bool(self.overlay.strokes))
+        self.pause_action.setChecked(not self.overlay.enabled)
+        self.calib_action.setText("캘리브레이션 취소" if self.controller.cal is not None else "다시 캘리브레이션")
+        paused = not self.overlay.enabled
+        if paused != getattr(self, "shown_paused", False):
+            self.shown_paused = paused
+            self.tray.setIcon(self.icons[paused])
+
+    # ---- 창 ----
+    def show_settings(self):
+        if self.settings_window is None:
+            self.settings_window = SettingsWindow(self)
+        _bring_up(self.settings_window)
+
+    def show_wizard(self):
+        if self.wizard is None:
+            self.wizard = SetupWizard(self)
+        self.wizard.restart()
+        _bring_up(self.wizard)
+
+    def quit(self):
+        self.tray.hide()
+        self.controller.close()   # 추적 스레드 중지, 오버레이 닫기, 앱 종료
+
+
+def _bring_up(window):
+    window.show()
+    window.raise_()
+    window.activateWindow()
+
+
+class Preview(QLabel):
+    """카메라 미리보기(검출 결과 포함). 보일 때만 추적 스레드가 미리보기를 만든다."""
+
+    def __init__(self, app, min_w=480):
+        super().__init__("카메라 준비 중...")
+        self.app = app
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(min_w, min_w * 9 // 16)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet("background: #111; color: #ccc;")
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+
+    def showEvent(self, e):
+        self.app.use_preview(True)
+        self.timer.start(50)
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self.app.use_preview(False)
+        self.timer.stop()
+        super().hideEvent(e)
+
+    def refresh(self):
+        t = self.app.tracker
+        preview = t.latest()[3]
+        if t.error:
+            self.setText(self.app.status_text())
+            return
+        if preview is None:
+            return
+        h, w = preview.shape[:2]
+        img = QImage(preview.data, w, h, 3 * w, QImage.Format.Format_RGB888)
+        self.setPixmap(QPixmap.fromImage(img).scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                     Qt.TransformationMode.SmoothTransformation))
+
+
+def _slider(lo, hi, value, on_change):
+    s = QSlider(Qt.Orientation.Horizontal)
+    s.setRange(lo, hi)
+    s.setValue(value)
+    s.valueChanged.connect(on_change)
+    return s
+
+
+def _hint(text):
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet("color: gray;")
+    return label
+
+
+class SettingsWindow(QWidget):
+    def __init__(self, app):
+        super().__init__(None, Qt.WindowType.Window)
+        self.app = app
+        st = app.settings
+        self.setWindowTitle(f"{APP_NAME} 설정")
+
+        self.preview = Preview(app)
+        hand = QGroupBox("손 인식")
+        hl = QVBoxLayout(hand)
+        hl.addWidget(_hint("회색 박스 안에서 오른손 검지만 세웁니다. 자리나 조명이 바뀌면 다시 저장하세요."))
+        row = QHBoxLayout()
+        row.addWidget(QPushButton("배경 저장 (2초 뒤)", clicked=lambda: app.capture_background()))
+        row.addWidget(QPushButton("피부색 저장 (하늘색 상자에 손바닥)", clicked=app.capture_skin))
+        row.addWidget(QPushButton("캘리브레이션", clicked=app.toggle_calibration))
+        hl.addLayout(row)
+        left = QVBoxLayout()
+        left.addWidget(self.preview, 1)
+        left.addWidget(hand)
+
+        form = QFormLayout()
+        self.camera = QComboBox()
+        self.camera.addItems([f"카메라 {i}" + (" (기본 내장)" if i == 0 else "") for i in range(4)])
+        self.camera.setCurrentIndex(min(st.camera, 3))
+        self.camera.currentIndexChanged.connect(self._camera)
+        form.addRow("카메라", self.camera)
+
+        self.screen = QComboBox()
+        self.screen.addItem("주 모니터", "")
+        for s in QGuiApplication.screens():
+            g = s.geometry()
+            self.screen.addItem(f"{s.name()} ({g.width()}x{g.height()})", s.name())
+        self.screen.setCurrentIndex(max(self.screen.findData(st.screen), 0))
+        self.screen.currentIndexChanged.connect(self._screen)
+        form.addRow("발표 화면", self.screen)
+
+        self.color = QComboBox()
+        for name, value in LASER_COLORS.items():
+            self.color.addItem(name, value)
+        self.color.setCurrentIndex(max(self.color.findData(st.laser_color), 0))
+        self.color.currentIndexChanged.connect(lambda i: self._set("laser_color", self.color.itemData(i)))
+        form.addRow("포인터 색", self.color)
+        form.addRow("포인터 크기", _slider(6, 20, round(st.laser_size * 10),
+                                      lambda v: self._set("laser_size", v / 10)))
+        form.addRow("떨림 보정", _slider(1, 10, st.smoothing, lambda v: self._set("smoothing", v)))
+        form.addRow("", _hint("높일수록 점이 덜 떨리지만 조금 늦게 따라옵니다."))
+        form.addRow("꼬집기 민감도", _slider(1, 10, st.pinch_sensitivity,
+                                        lambda v: self._set("pinch_sensitivity", v)))
+        form.addRow("", _hint("높일수록 엄지를 덜 벌리고 덜 붙여도 판서가 시작됩니다. 오작동이 늘 수 있습니다."))
+        self.autostart = QCheckBox("로그인할 때 자동으로 실행")
+        self.autostart.setChecked(macos.autostart_enabled())
+        self.autostart.toggled.connect(lambda on: macos.set_autostart(on, ROOT))
+        form.addRow("", self.autostart)
+        form.addRow("", _hint(f"일시정지 단축키: {HOTKEY_TEXT} (다른 앱을 보고 있어도 동작)"
+                              if app.hotkey_ok else "전역 단축키를 등록하지 못했습니다. 메뉴에서 일시정지하세요."))
+        right = QWidget()
+        right.setLayout(form)
+        right.setFixedWidth(360)
+
+        lay = QHBoxLayout(self)
+        lay.addLayout(left, 1)
+        lay.addWidget(right)
+        self.resize(1000, 520)
+
+    def _set(self, key, value):
+        setattr(self.app.settings, key, value)
+        self.app.settings.save()
+        self.app.apply_settings()
+
+    def _camera(self, index):
+        self._set("camera", index)
+        self.app.restart_camera()
+
+    def _screen(self, index):
+        self.app.set_screen(self.screen.itemData(index))
+        self.app.settings.save()
+
+
+class StatusPage(QWizardPage):
+    """주기적으로 update_status() 를 부르는 마법사 페이지."""
+
+    def __init__(self, app, title, subtitle):
+        super().__init__()
+        self.app = app
+        self.setTitle(title)
+        self.setSubTitle(subtitle)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.update_status)
+
+    def initializePage(self):
+        self.timer.start(200)
+        self.update_status()
+
+    def cleanupPage(self):
+        self.timer.stop()
+
+    def update_status(self):
+        pass
+
+
+class PermissionPage(StatusPage):
+    def __init__(self, app):
+        super().__init__(app, "1. 권한", "카메라는 꼭 필요하고, 손쉬운 사용은 슬라이드 넘기기(→/← 키)에만 필요합니다.")
+        lay = QVBoxLayout(self)
+        self.camera = QLabel()
+        lay.addWidget(QLabel("<b>카메라</b>"))
+        lay.addWidget(self.camera)
+        row = QHBoxLayout()
+        row.addWidget(QPushButton("시스템 설정 열기", clicked=lambda: macos.open_settings("camera")))
+        row.addWidget(QPushButton("카메라 다시 연결", clicked=app.restart_camera))
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addSpacing(16)
+        self.access = QLabel()
+        lay.addWidget(QLabel("<b>손쉬운 사용 (선택)</b>"))
+        lay.addWidget(self.access)
+        row = QHBoxLayout()
+        row.addWidget(QPushButton("권한 요청", clicked=lambda: macos.accessibility_trusted(prompt=True)))
+        row.addWidget(QPushButton("시스템 설정 열기", clicked=lambda: macos.open_settings("accessibility")))
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addWidget(_hint("앱을 다시 빌드하면 macOS 가 다른 앱으로 보고 권한을 다시 물을 수 있습니다. "
+                            "목록에 예전 항목이 있으면 지우고 다시 허용하세요."))
+        lay.addStretch()
+
+    def update_status(self):
+        t = self.app.tracker
+        status = macos.camera_status()
+        if t.fps > 0.5 and not t.error:
+            text = f"✅ 카메라 사용 중 ({t.fps:.0f} fps)"
+        elif status in (1, 2):
+            text = "❌ 카메라 권한이 거부되었습니다. 시스템 설정에서 Finger Laser 를 켜 주세요."
+        elif t.error:
+            text = f"⏳ {self.app.status_text()} (허용하면 자동으로 다시 엽니다)"
+        else:
+            text = "⏳ 카메라 여는 중... 권한을 묻는 창이 뜨면 허용을 눌러 주세요."
+        self.camera.setText(text)
+        self.access.setText("✅ 허용됨" if macos.accessibility_trusted()
+                            else "아직 허용 안 됨. 슬라이드 넘기기를 쓰려면 허용하세요.")
+
+
+class HandPage(StatusPage):
+    def __init__(self, app):
+        super().__init__(app, "2. 손 인식 준비",
+                         "오른손을 얼굴 오른쪽 옆(회색 박스)에 둡니다. 배경과 피부색을 저장하면 인식이 훨씬 안정됩니다.")
+        lay = QVBoxLayout(self)
+        lay.addWidget(Preview(app, 520), 1)
+        row = QHBoxLayout()
+        row.addWidget(QPushButton("① 손을 빼고 배경 저장 (2초 뒤)", clicked=lambda: app.capture_background()))
+        row.addWidget(QPushButton("② 하늘색 상자에 손바닥 대고 피부색 저장", clicked=app.capture_skin))
+        lay.addLayout(row)
+        self.status = QLabel()
+        lay.addWidget(self.status)
+
+    def update_status(self):
+        t = self.app.tracker
+        det = t.detector
+        bg = ("저장 중..." if t.bg_capturing else "✅ 저장됨" if det is not None and det.bg.ready else "아직 없음")
+        skin = "✅ 저장됨" if SKIN_PATH.exists() else "아직 없음(기본 피부색 사용)"
+        self.status.setText(f"배경: {bg}   ·   피부색: {skin}   ·   손가락 {t.fingers}개 인식")
+
+
+class CalibrationPage(StatusPage):
+    def __init__(self, app):
+        super().__init__(app, "3. 화면 맞추기 (9점 캘리브레이션)",
+                         "화면에 표적이 하나씩 뜹니다. 검지로 빨간 점을 가리키고 1초 멈추면 다음 표적으로 넘어갑니다.")
+        lay = QVBoxLayout(self)
+        self.button = QPushButton("캘리브레이션 시작", clicked=app.toggle_calibration)
+        lay.addWidget(self.button)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        lay.addWidget(_hint("건너뛰어도 됩니다. 그때는 미리보기의 노란 사각형 안의 움직임이 화면 전체에 대응합니다."))
+        lay.addStretch()
+
+    def update_status(self):
+        c = self.app.controller
+        if c.cal is not None:
+            self.button.setText("캘리브레이션 취소")
+            self.status.setText(f"진행 중: {len(c.cal['cam'])} / {len(c.cal['targets'])}")
+        else:
+            self.button.setText("다시 캘리브레이션" if c.homography is not None else "캘리브레이션 시작")
+            self.status.setText(f"✅ 완료 (평균 오차 {c.calib_err:.0f}px)" if c.homography is not None
+                                else "아직 안 함")
+
+
+class PracticePage(StatusPage):
+    def __init__(self, app):
+        super().__init__(app, "4. 제스처 연습",
+                         "연습 중에는 슬라이드 키를 실제로 보내지 않습니다. 메뉴에서 기능을 따로 켜고 끌 수 있습니다.")
+        lay = QVBoxLayout(self)
+        lay.addWidget(Preview(app, 520), 1)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.RichText)
+        lay.addWidget(self.status)
+        self.saw_laser = False
+        self.saved = None
+
+    def initializePage(self):
+        st = self.app.settings
+        self.saved = (st.laser, st.swipe, st.draw)
+        st.laser = st.swipe = st.draw = True
+        self.app.practice = True
+        self.app.overlay.enabled = True
+        self.app.apply_settings()
+        self.start = (self.app.controller.swipe_count, len(self.app.overlay.undo_stack))
+        self.saw_laser = False
+        super().initializePage()
+
+    def cleanupPage(self):
+        self.restore()
+        super().cleanupPage()
+
+    def restore(self):
+        if self.saved is None:
+            return
+        st = self.app.settings
+        st.laser, st.swipe, st.draw = self.saved
+        self.saved = None
+        self.app.practice = False
+        self.app.apply_settings()
+
+    def update_status(self):
+        app = self.app
+        tip, tip_time, active, *_ = app.tracker.latest()
+        if tip is not None and active and time.perf_counter() - tip_time < LOST_TIMEOUT:
+            self.saw_laser = True
+        swipes = app.controller.swipe_count - self.start[0]
+        recent = app.overlay.undo_stack[self.start[1]:]
+        strokes = sum(1 for kind, _ in recent if kind == "stroke")
+        erased = any(kind == "clear" for kind, _ in recent)
+        mark = lambda ok: "✅" if ok else "⬜"
+        self.status.setText(
+            f"{mark(self.saw_laser)} 검지 하나만 세우면 레이저가 켜집니다<br>"
+            f"{mark(swipes > 0)} 손가락을 모두 펴고 0.5초 안에 좌우로 쓸기 → 슬라이드 넘기기 ({swipes}회)<br>"
+            f"{mark(strokes > 0)} 점이 멈추면 엄지를 벌렸다 붙이고, 붙인 채로 움직여 그리기 ({strokes}획)<br>"
+            f"{mark(erased)} 주먹을 0.6초 쥐면 판서를 모두 지웁니다")
+
+
+class SetupWizard(QWizard):
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.setWindowTitle(f"{APP_NAME} 처음 설정")
+        self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
+        self.practice = PracticePage(app)
+        for page in (PermissionPage(app), HandPage(app), CalibrationPage(app), self.practice):
+            self.addPage(page)
+        self.setButtonText(QWizard.WizardButton.FinishButton, "완료")
+        self.setButtonText(QWizard.WizardButton.NextButton, "다음")
+        self.setButtonText(QWizard.WizardButton.BackButton, "이전")
+        self.setButtonText(QWizard.WizardButton.CancelButton, "나중에")
+        self.finished.connect(self._done)
+        self.resize(760, 620)
+
+    def _done(self, result):
+        for i in self.pageIds():
+            self.page(i).timer.stop()
+        self.practice.restore()
+        if result == QWizard.DialogCode.Accepted:
+            self.app.settings.onboarded = True
+            self.app.settings.save()
+            self.app.tray.showMessage(APP_NAME, "메뉴바의 레이저 아이콘에서 켜고 끌 수 있습니다.",
+                                      QSystemTrayIcon.MessageIcon.Information, 4000)
+
+    def restart(self):
+        if not self.isVisible():
+            super().restart()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setQuitOnLastWindowClosed(False)   # 설정 창을 닫아도 메뉴바에 남는다
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        print("메뉴바(시스템 트레이)를 쓸 수 없습니다. python -m apps.overlay 를 쓰세요.", flush=True)
+        sys.exit(1)
+    menubar = MenuBarApp(app)
+    signal.signal(signal.SIGINT, lambda *_: menubar.quit())
+    keepalive = QTimer()
+    keepalive.timeout.connect(lambda: None)
+    keepalive.start(200)
+    code = app.exec()
+    menubar.tracker.join(timeout=2)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

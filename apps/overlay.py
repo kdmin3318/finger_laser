@@ -79,9 +79,10 @@ def smooth_damp(cur, target, vel, smooth_time, dt):
 class Tracker(threading.Thread):
     """카메라 + 손 추적을 별도 스레드에서 돌리고 최신 결과만 보관한다."""
 
-    def __init__(self, roi, make_detector):
+    def __init__(self, roi, make_detector, camera=0):
         super().__init__(daemon=True)
         self.roi = roi
+        self.camera = camera
         self.make_detector = make_detector
         self.detector = None
         self.commands = []       # UI 스레드 -> 추적 스레드 요청("bg", "skin")
@@ -103,7 +104,7 @@ class Tracker(threading.Thread):
 
     def run(self):
         try:
-            cap = open_camera()
+            cap = open_camera(self.camera)
             self.detector = self.make_detector()
         except Exception as e:  # 컨트롤 창에 에러를 띄우기 위해 보관
             self.error = str(e)
@@ -158,7 +159,7 @@ class Tracker(threading.Thread):
                 self.bg_capturing = True
             elif cmd == "skin":
                 det.sample_skin(frame, SAMPLE_BOX)
-                SKIN_PATH.parent.mkdir(exist_ok=True)
+                SKIN_PATH.parent.mkdir(parents=True, exist_ok=True)
                 det.skin.save(SKIN_PATH)
         if self.bg_capturing and det.add_background(frame):
             self.bg_capturing = False
@@ -251,6 +252,9 @@ class LaserOverlay(QWidget):
         self.undo_stack = []             # ("stroke", None) 또는 ("clear", 지우기 전 선 목록)
         self.ink = None                  # 선을 미리 그려 두는 투명 이미지(매 프레임 다시 그리지 않게)
         self.drawing = False
+        self.color = QColor(255, 20, 20)  # 레이저 색(메뉴바 앱 설정에서 바꾼다)
+        self.size = 1.0                  # 레이저 크기 배율
+        self.show_dot = True             # False 면 점만 숨긴다(판서 선, 캘리브레이션 화면은 그대로)
 
     # ---- 판서 ----
     def _ink_image(self):
@@ -368,7 +372,7 @@ class LaserOverlay(QWidget):
             return None
         xs = [p.x() for p in self.trail] + [self.pos.x()]
         ys = [p.y() for p in self.trail] + [self.pos.y()]
-        m = GLOW_RADIUS * 1.1 + 4
+        m = GLOW_RADIUS * self.size * 1.1 + 4
         return QRect(int(min(xs) - m), int(min(ys) - m),
                      int(max(xs) - min(xs) + 2 * m), int(max(ys) - min(ys) + 2 * m))
 
@@ -386,7 +390,7 @@ class LaserOverlay(QWidget):
             p.drawImage(QRectF(r), ink,
                         QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr))
             p.end()
-        if self.pos is None or self.alpha <= 0.01:
+        if self.pos is None or self.alpha <= 0.01 or not self.show_dot:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -397,10 +401,10 @@ class LaserOverlay(QWidget):
         n = len(self.trail)
         for i, pt in enumerate(list(self.trail)[:-1]):
             k = (i + 1) / n
-            self._glow(p, pt, radius=10 * k + 4, strength=0.35 * k * k * self.alpha, core=False)
+            self._glow(p, pt, radius=(10 * k + 4) * self.size, strength=0.35 * k * k * self.alpha, core=False)
 
         # 본체: 미세하게 깜빡이는 빛 번짐 + 하얗게 타는 중심
-        flicker = 1.0 + random.uniform(-0.06, 0.06)
+        flicker = (1.0 + random.uniform(-0.06, 0.06)) * self.size
         self._glow(p, self.pos, radius=GLOW_RADIUS * flicker, strength=0.55 * self.alpha, core=False)
         self._glow(p, self.pos, radius=11 * flicker, strength=1.0 * self.alpha, core=True)
         p.end()
@@ -461,19 +465,20 @@ class LaserOverlay(QWidget):
             p.drawText(rect, Qt.AlignmentFlag.AlignHCenter, text)
             y += 40
 
-    @staticmethod
-    def _glow(p, center, radius, strength, core):
+    def _glow(self, p, center, radius, strength, core):
         g = QRadialGradient(center, radius)
         a = int(255 * min(strength, 1.0))
+        r, gr, b = self.color.red(), self.color.green(), self.color.blue()
         if core:
+            light = lambda c: c + (255 - c) * 2 // 5   # 중심 쪽은 색을 하얗게 섞는다
             g.setColorAt(0.0, QColor(255, 255, 255, a))
-            g.setColorAt(0.35, QColor(255, 120, 120, a))
-            g.setColorAt(0.7, QColor(255, 20, 20, int(a * 0.8)))
-            g.setColorAt(1.0, QColor(255, 0, 0, 0))
+            g.setColorAt(0.35, QColor(light(r), light(gr), light(b), a))
+            g.setColorAt(0.7, QColor(r, gr, b, int(a * 0.8)))
+            g.setColorAt(1.0, QColor(r, gr, b, 0))
         else:
-            g.setColorAt(0.0, QColor(255, 30, 30, a))
-            g.setColorAt(0.4, QColor(255, 0, 0, int(a * 0.35)))
-            g.setColorAt(1.0, QColor(255, 0, 0, 0))
+            g.setColorAt(0.0, QColor(r, gr, b, a))
+            g.setColorAt(0.4, QColor(r, gr, b, int(a * 0.35)))
+            g.setColorAt(1.0, QColor(r, gr, b, 0))
         p.setBrush(g)
         p.drawEllipse(center, radius, radius)
 
@@ -554,7 +559,7 @@ class ControlWindow(QWidget):
             self.target = None
         self.overlay.step(self.target, visible or locked)
 
-        if preview is not None and self.tracker.want_preview:
+        if preview is not None and self.tracker.want_preview and self.isVisible():
             h, w = preview.shape[:2]
             qimg = QImage(preview.data, w, h, 3 * w, QImage.Format.Format_RGB888)
             pix = QPixmap.fromImage(qimg).scaled(
@@ -762,7 +767,7 @@ class ControlWindow(QWidget):
         record = dict(H=h.tolist(), width=geo.width(), height=geo.height(), mean_err_px=err,
                       cam=[list(c) for c in cal["cam"]], targets=[list(t) for t in cal["targets"]],
                       created=time.strftime("%Y-%m-%d %H:%M:%S"))
-        DATA.mkdir(exist_ok=True)
+        DATA.mkdir(parents=True, exist_ok=True)
         if not np.isfinite(err) or err > CALIB_MAX_ERR * diag:
             (DATA / "calibration_failed.json").write_text(json.dumps(record, ensure_ascii=False, indent=1),
                                                           encoding="utf-8")
