@@ -129,6 +129,11 @@ Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPi
 단일 굽힘 확인 중 다른 손가락도 접히거나 접히는 중으로 보이면 클릭 후보를 취소한다.
 접는 손가락만 잠깐 `transition`으로 흔들리는 경우에는 최대 90ms까지 후보를 유지한다.
 그 구간에는 클릭하지 않고 확정 표본 수도 늘리지 않으며, 다시 확실한 접힘을 확인한 뒤 클릭한다.
+고정 모드에서는 각도 125° 이하·길이 비율 1.16 이하의 명확한 초기 굽힘도 확인 시간에 포함한다.
+반대 손가락이 함께 조금 굽혀져도 각도 90° 이상·비율 1.10 이상으로 손끝이 충분히 뻗어 있으면
+해당 손가락을 유지한 단일 클릭으로 구분한다. 이동 모드에는 이 보완 판정을 적용하지 않는다.
+양쪽 모두 비슷하게 부분 굽힘이면 새 클릭 방향을 추정하지 않으며, 실제 두 손가락을 함께 접어
+길이도 줄어들면 해제 판정을 우선한다. 계측이 없거나 유한하지 않으면 보완 판정을 적용하지 않는다.
 따라서 두 손가락을 접을 때는 200ms 이내에 함께 접는다. 확인 시간이 지난 뒤 두 번째 손가락을
 접는 동작은 이미 확정된 단일 클릭을 되돌릴 수 없다. 낮은 FPS에서는 확인에 더 오래 걸릴 수 있다.
 
@@ -140,6 +145,8 @@ Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPi
 RIGHT_PENDING, LEFT_CLICK, RIGHT_CLICK, UNLOCK_PENDING, UNLOCK을 구분한다.
 디버그 화면에는 `MOVE`, `LOCKED`, `LEFT CLICK`, `RIGHT CLICK`, `UNLOCK`을 표시하고,
 상세 로그에는 내부 상태·클릭 준비 여부·고정 좌표도 표시한다.
+`gesture_pose`는 제스처에 사용한 자세, `pose_rule`은 원래 분류 또는 동반 굽힘 보완 여부다.
+`fingers`는 원래 인식 상태를 유지하므로 판정 차이를 비교할 수 있다.
 
 고정 중에는 화면 변환기·이동 보간기·기존 레이저 필터를 호출해 출력 좌표를 갱신하지 않는다.
 고정 중에는 UI 갱신마다 OS 커서에도 저장 좌표를 적용하며, 클릭 직전에도 다시 적용한 뒤 버튼
@@ -216,6 +223,12 @@ crop 좌표는 전체 프레임 좌표로 변환하고, 좌우 반전은 한 번
 
 합성 6 논리 픽셀 진동의 RMS를 35% 이상 줄이는 테스트, 빠른 이동 응답·UI 중간 갱신·고정 좌표 유지,
 200% DPI의 오른쪽 아래까지 대각선 이동과 화면 가장자리 도달 테스트를 포함한다.
+
+2026-11-25 실제 실패 로그의 한 세션(카메라 표본 3,184개·UI 기록 9,452개)을 같은 입력으로 재생한
+결과, 기존 분류는 좌클릭 0회·우클릭 2회, 동반 굽힘 보완 후에는 좌클릭 1회·우클릭 2회였다.
+클릭은 모두 고정된 Qt 논리 좌표 `(527,327)`이었다. 재생은 OS 입력 없이 실행했으며 실제 웹캠으로
+새 동작을 검증한 결과와 구분한다. 실패한 각도·비율 패턴은 반올림하고 시각을 상대화해 자동 테스트에
+포함했다. 원본 로그와 비교 결과 `data/left_click_replay_check.json`은 Git에서 제외한다.
 
 카메라 읽기 완료부터 입력 처리까지 150ms를 넘는 프레임을 무조건 버리던 기준을 250ms로 맞추고,
 검출기의 짧은 관측 공백 유지도 180ms에서 250ms로 맞췄다. 유효한 180ms 지연 프레임과
@@ -302,14 +315,15 @@ python -m apps.replay_tracking data/cursor_trace.jsonl
 | 실제 마우스 기준점 | 검증된 `tracked` 관측은 `raw_mediapipe`, 그 외에는 `tip` (`TrackingSample.pointer_tip`) |
 | 카메라 해상도·처리 시간 | `sample.frame_size`, `sample.timings`, `sample.timestamp`, `now` |
 | ROI·보정·화면 좌표계 | `mapping`, `projection.valid`, `projection.reason`, `projection.local`, `projection.screen` |
-| 상태 머신과 고정·클릭 위치 | `mouse.gesture_state`, `mouse.phase`, `mouse.locked`, `mouse.ready`, `mouse.finger_states`, `mouse.history`, `mouse.anchor`, `mouse.clicked_at`, `mouse.counts` |
+| 상태 머신과 고정·클릭 위치 | `mouse.gesture_state`, `mouse.phase`, `mouse.locked`, `mouse.ready`, `mouse.finger_states`, `mouse.gesture_pose`, `mouse.pose_rule`, `mouse.history`, `mouse.anchor`, `mouse.clicked_at`, `mouse.counts` |
 | 입력 지연과 거절 원인 | `mouse.sample_age_ms`, `mouse.rejection` |
 | 최종 출력과 DPI 확인 | `mouse.screen`, 세션의 `screen_dpr`/화면 목록, `observed_cursor.qt_logical`/`windows_physical` |
 
 파일은 세션 단위로 덧붙이며 재생 도구는 마지막 세션을 사용한다. 재생은 기록된 관절·좌표로
 마우스 상태 머신과 화면 변환을 다시 실행하며, 영상 검출기나 OS 입력을 실행하지 않는다.
 `frames`는 UI 기록 수이고 `camera_samples`는 고유 카메라 표본 수다.
-새 기록은 schema 2, `gesture_policy=two_finger_lock_v1`이다. 이전 굽힘 예측 기록을 재생하면
+새 기록은 schema 2, `gesture_policy=two_finger_lock_v2`이다. v2는 고정 후 동반 굽힘 보완을 포함한다.
+이전 굽힘 예측이나 v1 기록을 재생하면
 새 상태 머신으로 해석하므로 예전 클릭 결과와 같을 필요는 없다. 고정 중 원시 좌표의 `projection`은
 진단용이며, 실제 커서 출력은 `mouse.anchor`/`mouse.screen`으로 확인한다.
 
