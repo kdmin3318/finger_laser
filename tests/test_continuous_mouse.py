@@ -40,6 +40,27 @@ def test_direct_fingertip_coordinates_match_immediately_after_recovery():
     assert not motion.recovering and not motion.resume_pending
 
 
+def test_direct_tracking_restores_external_mouse_motion_even_when_finger_is_stationary():
+    controller, backend, now = setup_controller()
+    controller.motion.direct = True
+    cursor = [None]
+    backend.move_to.side_effect = lambda x, y: cursor.__setitem__(0, (x, y))
+    feed(controller, now, LEFT, 0, 10)
+    cursor[0] = (1, 1)
+    now[0] = .3
+    controller.update((.3, (.5, .5), LEFT))
+    assert cursor[0] == controller.output_position == (500, 400)
+    now[0] = .31
+    controller.update((.3, (.5, .5), LEFT))
+    assert cursor[0] == (500, 400)
+    now[0] = 1
+    controller.update((1, None, None))
+    backend.move_to.reset_mock()
+    now[0] = 1.1
+    controller.update((1.1, None, None))
+    backend.move_to.assert_not_called()  # 손이 없으면 커서를 계속 끌어오지 않는다.
+
+
 def test_direct_fingertip_recovery_and_unlock_keep_cursor_on_current_landmark():
     controller, backend, now = setup_controller()
     controller.motion.direct = True

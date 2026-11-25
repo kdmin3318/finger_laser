@@ -215,7 +215,8 @@ class MouseController:
         position = self.click_anchor if self.gesture.holding else self.motion.render(now)
         if position is not None:
             output = tuple(round(v) for v in position)
-            if output != self.output_position or self.gesture.holding:
+            if (output != self.output_position or self.gesture.holding
+                    or self.motion.direct and self.tracking_state == "tracking"):
                 # OS/터치패드가 커서를 옮겨도 클릭 순간에만 원위치로 튀지 않게 유지한다.
                 self.backend.move_to(*output)
                 self.output_position = output
