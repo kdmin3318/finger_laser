@@ -54,6 +54,10 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 3. 끝나면 `data/calibration.json` 에 저장된다. 레이저 모드는 다음 실행 때 자동으로 불러오고, 마우스 모드는 `--use-calibration`으로 선택한다. 미리보기의 초록 테두리가 화면 전체에 대응되는 손 영역이다
 4. 자리나 카메라 각도가 바뀌면 다시 `c`. `x` 는 캘리브레이션을 지우고 노란 사각형 방식으로 돌아간다. 진행 중 `ESC` 는 취소
 
+하이브리드 마우스도 같은 컨트롤 창에서 `c`를 사용한다. 손끝 일치 보기에서는 보정을 시작할 때
+바탕화면 좌표로 전환하고 클릭 준비를 해제한다. 취소하면 이전 보기로 복귀하고, 성공하면 저장한
+보정으로 바탕화면을 조작한다. `v`로 손끝 일치/바탕화면 보기를 전환해도 보정 파일은 유지한다.
+
 | 앱 | 키 |
 |---|---|
 | `apps.debug_view` | `b` 배경, `c` 배경 지우기, `s` 피부색, `[` `]` 피부 임계값, `m` MediaPipe 비교(파란 원), `r` 녹화(`data/`), `w` 화면 저장, `q` 종료 |
@@ -61,7 +65,7 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 
 `apps.overlay` 옵션:
 - `--screen 1`: 두 번째 모니터(프로젝터 확장 화면)에 띄우기
-- `--camera-background` / `--no-camera-background`: 일반 카메라 창의 손끝에 포인터 맞추기/바탕화면 매핑. 마우스 기본은 손끝 일치이며 전체 화면으로 전환하지 않음. 명시적인 ROI/저장 보정을 선택하면 바탕화면 매핑 사용
+- `--camera-background` / `--no-camera-background`: 기존 컨트롤 창의 미리보기 손끝에 포인터 맞추기/바탕화면 매핑. 마우스 기본은 손끝 일치이며 전체 화면으로 전환하지 않음. 명시적인 ROI/저장 보정을 선택하면 바탕화면 매핑 사용
 - `--camera-width`, `--camera-height`, `--camera-fps`: 요청 촬영 설정. 마우스 기본 `960×540`, `30fps`; 실제 설정은 장치 보고값 확인
 - `--no-camera-mjpeg`: MJPG를 강제하지 않고 장치 기본 형식을 사용. 검은 영상/장치 호환성 점검용
 - `--roi X0 Y0 X1 Y1`: `--no-camera-background`에서 화면에 대응시킬 영역. 마우스 작업 영역 기본은 `0.08 0.08 0.92 0.75`, 레이저 기본은 `0.66 0.12 0.94 0.47`
@@ -75,7 +79,7 @@ python -m apps.replay_eval data/session_<시각>        # 녹화한 점검 세�
 
 ```bash
 python -m apps.overlay --detector hybrid          # 레이저만 사용
-python -m apps.overlay --detector hybrid --mouse  # 일반 카메라 창의 손끝에 커서/레이저 일치 + 좌/우클릭
+python -m apps.overlay --detector hybrid --mouse  # 기존 미리보기의 손끝에 커서/레이저 일치 + 좌/우클릭
 ```
 
 캘리브레이션 없이 다음 명령으로 시작할 수 있다.
@@ -84,21 +88,22 @@ python -m apps.overlay --detector hybrid --mouse  # 일반 카메라 창의 손�
 python -m apps.overlay --detector hybrid --mouse --debug-tracking
 ```
 
-마우스 기본 실행은 일반 카메라 창에 영상을 표시하고 이동 모드에서 보이는 검지 끝에 커서와
-레이저를 겹친다. 작은 상태·조작 안내 창도 유지하며 불필요하게 추가한 버튼 격자는 제거했다.
-기존 단축키는 그대로 사용한다. `p`로 제어창의 보조 미리보기를 켜거나 끈다.
-카메라 창을 전체 화면으로 띄우거나 메뉴 창을 자동으로 숨기지 않는다.
+마우스 기본 실행은 팀원의 기존 컨트롤 창 안에 미리보기·상태·조작 안내를 함께 표시한다.
+이동 모드에서는 그 미리보기의 검지 끝에 커서와 레이저를 겹친다. 별도 카메라 창이나 추가 버튼
+격자는 띄우지 않는다. 기존 `b`·`s`·`c`·`x`·`p` 등 단축키를 유지하며 `v`로 좌표 모드를 전환한다.
+전체 화면으로 전환하거나 메뉴 창을 자동으로 숨기지 않는다.
 
 **최소화와 종료:** 제목 표시줄의 최소화를 누르면 추적 타이머와 마우스 제어는 계속 실행된다.
-바탕화면 전체 조작은 아래 `--no-camera-background` 모드를 사용한다. 손끝 일치 모드의 좌표 범위는
+바탕화면 전체 조작은 `v` 또는 아래 `--no-camera-background` 모드를 사용한다. 손끝 일치 모드의 좌표 범위는
 카메라 영상이 표시된 영역이다. 창의 `X` 또는 `q`/ESC는 추적·마우스·
 프로그램을 종료한다. 창을 닫아도 계속 실행되는 트레이 모드는 현재 구현하지 않았다.
 
 손끝 일치는 기본값이며 `--camera-background`로 명시할 수도 있다.
-일반 카메라 창과 메뉴 창이 함께 보인다. 이동·크기 변경·제목 표시줄을 포함해
+기존 창 안의 미리보기와 상태·조작 안내가 함께 보인다. 이동·크기 변경·제목 표시줄을 포함해
 실제 영상 표시 영역을 기준으로 손끝 좌표를 맞춘다. 이 모드에서는 ROI 확대나 저장 보정을
 적용하지 않고 이동 평활 지연을 추가하지 않는다. 클릭 고정 중에는 저장 좌표를 유지한다.
 첫 정상 영상이 오기 전에는 준비 창만 보이며, 영상 실패/검은 영상은 메뉴 창에서 안내한다.
+`p`로 미리보기를 숨기면 손끝 일치 모드의 마우스 입력도 잠시 중단한다. 바탕화면 모드의 추적은 계속한다.
 
 영상이 검거나 새 촬영 설정이 맞지 않으면 기존 앱을 종료한 뒤 기본 형식으로 시작할 수 있다.
 
@@ -125,8 +130,8 @@ python -m apps.overlay --detector hybrid --mouse --no-camera-background
 `--roi X0 Y0 X1 Y1`을 추가한다. 실행 중 `c`로 새 보정을 완료하면 그 실행에는 즉시 적용된다.
 `--debug-tracking`의 `Calibration` 로그에서 활성 여부와 실제 ROI를 확인할 수 있다.
 
-`b` 배경 저장, `s` 피부색 샘플은 하이브리드에서도 사용한다. `c` 캘리브레이션은 투명 오버레이에서 사용하며,
-영상에 손끝을 직접 맞추는 별도 카메라 창에는 적용하지 않는다.
+`b` 배경 저장, `s` 피부색 샘플과 샘플 상자는 하이브리드에서도 사용한다. `c`를 누르면 기존
+9점 보정 화면으로 전환한다. 보정 결과는 바탕화면 조작에 적용하고 미리보기의 손끝 일치 좌표와 구분한다.
 NumPy 피부색·배경 차분·모폴로지·윤곽 처리를 계속 실행하며 Classic이 검지 하나로 판정한 경우에만
 MediaPipe 검지와 가까운 윤곽을 결합한다. Classic의 손가락 판정이 모호하면 MediaPipe 위치를 사용한다.
 Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPipe 관측을 자르지 않는다.
@@ -152,7 +157,7 @@ Classic의 탐색 영역(`--region`)으로 전체 프레임의 유효한 MediaPi
 | RIGHT CLICK | 고정 상태에서 검지는 유지하고 중지만 접기. 고정 좌표에서 우클릭 1회 |
 | 반복 클릭 | 클릭 후에도 고정 유지. 검지·중지를 다시 모두 펴서 준비한 뒤 원하는 손가락만 접기 |
 | UNLOCK | 두 손가락을 모두 접고 잠깐 유지. 고정을 해제하고 검지만 다시 펴면 이동 재개 |
-| 일시정지/재개 | 카메라 창 또는 컨트롤 창을 선택한 상태에서 `m` |
+| 일시정지/재개 | 기존 컨트롤 창을 선택한 상태에서 `m` |
 
 고정 진입 전에 검지만 편 자세를 120ms 유지하고, 중지가 `transition` 또는 `extended`로 바뀌면
 그 직전의 마지막 유효한 커서 표시 좌표를 저장해 이동을 멈춘다. 두 손가락이 모두 펴진 자세를
@@ -196,7 +201,7 @@ RIGHT_PENDING, LEFT_CLICK, RIGHT_CLICK, UNLOCK_PENDING, UNLOCK을 구분한다.
 취소한다. 검출이 돌아온 뒤 두 손가락을 모두 펴서 다시 준비해야 클릭할 수 있다.
 캘리브레이션·레이저 끄기(`Space`)·마우스 일시정지는 고정과 클릭 준비를 초기화한다.
 `g`의 검지 조건 토글은 레이저 표시에만 적용하며 마우스의 준비 자세 조건은 유지한다.
-별도 카메라 창은 영상 표시 사각형을 사용하고, 바탕화면 오버레이는 ROI/캘리브레이션과 모니터 위치를 적용한다.
+손끝 일치는 기존 미리보기의 영상 사각형을 사용하고, 바탕화면 조작은 ROI/캘리브레이션과 모니터 위치를 적용한다.
 클릭은 별도 `hybrid/windows_mouse.py`의 Windows SendInput 백엔드를 통해 전달한다.
 
 마우스 모드는 커서와 레이저에 하나의 출력 좌표를 사용한다. 투명 오버레이에서는 검증된 실제 검지 랜드마크
@@ -378,7 +383,7 @@ python -m apps.replay_tracking data/cursor_trace.jsonl
 | 원시 좌표와 선택 결과 | `sample.raw_classic`, `raw_mediapipe`, `fused_tip`, `tip`, `source`, `status`, `rejection` |
 | 실제 마우스 기준점 | 검증된 `tracked` 관측은 `raw_mediapipe`, 그 외에는 `tip` (`TrackingSample.pointer_tip`) |
 | 카메라 해상도·처리 시간 | `sample.frame_size`, `sample.timings`, `sample.timestamp`, `now` |
-| ROI·보정·화면 좌표계 | `mapping`, `projection.valid`, `projection.reason`, `projection.local`, `projection.screen`; 별도 카메라 창의 `mapping.geometry`는 영상 표시 영역 |
+| ROI·보정·화면 좌표계 | `mapping`, `projection.valid`, `projection.reason`, `projection.local`, `projection.screen`; 손끝 일치 모드의 `mapping.geometry`는 기존 미리보기의 영상 표시 영역 |
 | 상태 머신과 고정·클릭 위치 | `mouse.gesture_state`, `mouse.phase`, `mouse.locked`, `mouse.ready`, `mouse.finger_states`, `mouse.gesture_pose`, `mouse.pose_rule`, `mouse.history`, `mouse.anchor`, `mouse.clicked_at`, `mouse.counts` |
 | 입력 지연과 거절 원인 | `mouse.sample_age_ms`, `mouse.rejection` |
 | 최종 출력과 DPI 확인 | `mouse.screen`, `mouse.direct`, 세션의 `screen_dpr`/화면 목록, `observed_cursor.qt_logical`/`windows_physical` |
