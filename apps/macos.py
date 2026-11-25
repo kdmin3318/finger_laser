@@ -175,7 +175,9 @@ class GlobalHotKeys:
 
 def float_over_fullscreen(win_id):
     """오버레이 창을 모든 데스크톱(Space)과 전체 화면 슬라이드쇼 위에도 보이게 한다."""
-    if not IS_MAC:
+    from PySide6.QtGui import QGuiApplication
+    # offscreen 등 다른 플랫폼 플러그인에서는 winId 가 NSView 가 아니라 objc 호출이 바로 죽는다
+    if not IS_MAC or QGuiApplication.platformName() != "cocoa":
         return False
     try:
         objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
