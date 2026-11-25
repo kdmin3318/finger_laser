@@ -155,6 +155,47 @@ def test_frame_gap_cancels_unconfirmed_lock_without_leaving_an_anchor():
     backend.click.assert_not_called()
 
 
+def test_middle_fold_with_brief_false_index_fold_does_not_unlock_or_move_pointer():
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    # 중지를 접는 동안 검지도 잠깐 접힌 것으로 오인되는 150ms 관측.
+    feed(controller, now, BENT, 0.6, 6, tip=(0.8, 0.8))
+    feed(controller, now, LEFT, 0.78, 8, tip=(0.9, 0.9))
+    assert controller.gesture.holding
+    assert controller.output_position == controller.click_anchor == (500, 400)
+    backend.click.assert_not_called()
+
+
+@pytest.mark.parametrize("interruption", ["early_fold", "missing"])
+def test_cancelled_lock_entry_does_not_immediately_follow_middle_fold(interruption):
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    feed(controller, now, RIGHT, 0.3, 1)
+    if interruption == "missing":
+        now[0] = 0.33
+        controller.update((0.33, None, None))
+    timestamp = 0.36 if interruption == "missing" else 0.33
+    feed(controller, now, LEFT, timestamp, 1, tip=(0.9, 0.9))
+    now[0] = timestamp + 0.015
+    controller.update((timestamp, (0.9, 0.9), LEFT))
+    assert controller.output_position == (500, 400)
+    backend.click.assert_not_called()
+
+
+def test_locked_os_cursor_is_kept_at_anchor_before_right_click_dispatch():
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    os_position = [(503, 402)]
+    backend.move_to.side_effect = lambda x, y: os_position.__setitem__(0, (x, y))
+    feed(controller, now, LEFT, 0.6, 1, tip=(0.9, 0.9))
+    assert os_position[0] == (500, 400)
+    backend.click.assert_not_called()
+    os_position[0] = (502, 403)
+    now[0] = 0.615
+    controller.update((0.6, (0.9, 0.9), LEFT))
+    assert os_position[0] == (500, 400)
+
+
 @pytest.mark.parametrize("button,flags", [("left", (2, 4)), ("right", (8, 16))])
 def test_native_click_uses_down_up_events_and_pointer_sized_struct(button, flags):
     events = click_inputs(button)

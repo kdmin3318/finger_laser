@@ -16,10 +16,11 @@ class GestureState(Enum):
 
 class LockClickGesture:
     def __init__(self, prepare_time=0.12, lock_time=0.12, click_time=0.20,
-                 unlock_time=0.12, rearm_time=0.12, max_gap=0.25):
+                 unlock_time=0.24, rearm_time=0.12, max_gap=0.25, resume_time=0.12):
         self.prepare_time, self.lock_time = prepare_time, lock_time
         self.click_time, self.unlock_time = click_time, unlock_time
         self.rearm_time, self.max_gap = rearm_time, max_gap
+        self.resume_time = resume_time
         self.reset()
 
     def reset(self):
@@ -27,6 +28,7 @@ class LockClickGesture:
         self.last_time = self.move_since = self.both_since = None
         self.pending_since = self.last_certain = None
         self.pending_frames = 0
+        self.resume_frames = 0
         self.target_uncertain = False
         self.ready = False
 
@@ -49,12 +51,13 @@ class LockClickGesture:
     def missing(self):
         """검출 실패는 조작으로 변환하지 않고 고정을 유지하며 재준비를 요구한다."""
         if self.state == GestureState.LOCK_PENDING:
-            self.state = GestureState.MOVE
+            self.state = GestureState.UNLOCK
         elif self.holding:
             self.state = GestureState.LOCKED
         self.ready = False
         self.move_since = self.both_since = self.pending_since = self.last_certain = None
         self.pending_frames = 0
+        self.resume_frames = 0
         self.target_uncertain = False
 
     def _pending(self, state, timestamp, duration):
@@ -86,7 +89,14 @@ class LockClickGesture:
 
         if self.state == GestureState.UNLOCK:
             if moving:
-                self.state, self.move_since = GestureState.MOVE, timestamp
+                if self.move_since is None:
+                    self.move_since, self.resume_frames = timestamp, 1
+                else:
+                    self.resume_frames += 1
+                if self.resume_frames >= 3 and timestamp - self.move_since >= self.resume_time:
+                    self.state = GestureState.MOVE
+            else:
+                self.move_since, self.resume_frames = None, 0
             return None
         if self.state == GestureState.MOVE:
             if moving:
@@ -105,6 +115,7 @@ class LockClickGesture:
         if self.state == GestureState.LOCK_PENDING:
             if moving or closed or index == "bent":
                 self.reset()
+                self.state = GestureState.UNLOCK
                 self.last_time = timestamp
                 return "cancel_lock"
             if both:
@@ -123,6 +134,7 @@ class LockClickGesture:
             self.ready, self.both_since = False, None
             if self._pending(GestureState.UNLOCK_PENDING, timestamp, self.unlock_time):
                 self.state = GestureState.UNLOCK
+                self.move_since, self.resume_frames = None, 0
                 return "unlock"
             return None
         if both:

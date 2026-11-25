@@ -146,3 +146,16 @@ def test_long_target_uncertainty_cannot_complete_old_click_candidate():
     assert not any(feed(gesture, ("transition", "extended", "bent", "bent"), 0.69, 5))
     assert not any(feed(gesture, LEFT_CLICK, 0.84, 5))
     assert "left" in feed(gesture, LEFT_CLICK, 0.99, 8)
+
+
+def test_unlock_requires_stable_move_pose_and_does_not_resume_on_single_frame():
+    gesture = locked_gesture()
+    assert "unlock" in feed(gesture, BENT, 0.6, 10)
+    feed(gesture, LEFT, 0.9, 2)
+    assert gesture.phase == "UNLOCK"
+    feed(gesture, RIGHT, 0.96, 3)
+    assert gesture.phase == "UNLOCK"
+    feed(gesture, LEFT, 1.05, 3)
+    assert gesture.phase == "UNLOCK"
+    feed(gesture, LEFT, 1.14, 4)
+    assert gesture.phase == "MOVE"

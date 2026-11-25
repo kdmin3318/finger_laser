@@ -44,7 +44,7 @@ class MouseController:
     @property
     def instruction(self):
         if self.gesture.state == GestureState.UNLOCK:
-            return "검지만 펴서 이동"
+            return "검지만 펴서 잠깐 유지하면 이동 재개"
         if self.gesture.state == GestureState.LOCK_PENDING:
             return "검지와 중지를 모두 펴서 고정 확정"
         if self.gesture.holding:
@@ -174,6 +174,7 @@ class MouseController:
         position = self.click_anchor if self.gesture.holding else self.motion.render(now)
         if position is not None:
             output = tuple(round(v) for v in position)
-            if output != self.output_position:
+            if output != self.output_position or self.gesture.holding:
+                # OS/터치패드가 커서를 옮겨도 클릭 순간에만 원위치로 튀지 않게 유지한다.
                 self.backend.move_to(*output)
                 self.output_position = output

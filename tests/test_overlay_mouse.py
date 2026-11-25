@@ -93,7 +93,7 @@ def test_laser_and_cursor_share_frozen_coordinate_and_bounded_resume(control):
     frames(window, tracker, now, RIGHT, 10)
     anchor = window.mouse.output_position
     positions = []
-    for states, tip, count in ((LEFT_CLICK, (0.91, 0.43), 20), (BENT, (0.9, 0.43), 15), (LEFT, (0.9, 0.3), 25)):
+    for states, tip, count in ((LEFT_CLICK, (0.91, 0.43), 20), (BENT, (0.9, 0.43), 20), (LEFT, (0.9, 0.3), 35)):
         for _ in range(count):
             now[0] += 0.016
             tracker.tip, tracker.tip_time = tip, now[0]
@@ -108,6 +108,7 @@ def test_laser_and_cursor_share_frozen_coordinate_and_bounded_resume(control):
             positions.append(position)
     assert window.mouse.last_click_position == anchor
     assert window.mouse.click_counts == {"left": 1, "right": 0}
+    assert not window.mouse.gesture.holding and positions[-1] != anchor
     assert all(abs(b[0] - a[0]) <= 40 for a, b in zip(positions, positions[1:]))
 
 
