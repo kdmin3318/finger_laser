@@ -1,0 +1,75 @@
+"""실제 기록에서 확인한 동반 굽힘을 반올림한 계측값으로 회귀 검증한다."""
+import pytest
+
+from hybrid.tracking import TrackingSample
+from tests.test_gestures import BENT, LEFT, LEFT_CLICK, RIGHT
+from tests.test_mouse import feed, lock_controller, setup_controller
+
+
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_short_flex_with_partial_companion_curl_clicks_once_at_locked_anchor(button):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    # 첫 각도 116도에서 이미 접기 시작했지만, 기존 categorical 판정은 transition이다.
+    # 약 54ms 뒤 중지까지 bent가 되어 기존 상태 머신이 해제 후보로 잘못 넘어갔다.
+    rows = [
+        (0.000, (116.28, 1.14), (168.16, 1.35), ("transition", "extended")),
+        (0.054, (89.08, 1.03), (103.20, 1.13), ("bent", "bent")),
+        (0.110, (94.36, 1.08), (104.25, 1.10), ("bent", "bent")),
+        (0.162, (107.03, 1.13), (121.13, 1.19), ("bent", "bent")),
+        (0.217, (106.96, 1.13), (123.18, 1.19), ("bent", "bent")),
+    ]
+    for dt, target, companion, states in rows:
+        if button == "right":
+            target, companion, states = companion, target, states[::-1]
+        now[0] = 0.6 + dt
+        controller.update(TrackingSample(now[0], (0.8, 0.85), (*states, "bent", "bent"),
+                                         metrics=(target, companion, (60, 0.9), (60, 0.9))))
+        assert controller.output_position == controller.click_anchor == (500, 400)
+    assert controller.gesture.pose_rule == "target_bend_companion_retained"
+    assert controller.last_click_position == (500, 400)
+    backend.click.assert_called_once_with(button)
+    feed(controller, now, LEFT_CLICK if button == "left" else LEFT, 0.86, 10)
+    backend.click.assert_called_once_with(button)
+
+
+@pytest.mark.parametrize("first,metrics", [
+    (("transition", "extended", "bent", "bent"), ((120, 1.14), (170, 1.35), (60, 0.9), (60, 0.9))),
+    (("extended", "transition", "bent", "bent"), ((170, 1.35), (120, 1.14), (60, 0.9), (60, 0.9))),
+])
+def test_real_two_finger_fold_still_cancels_pending_click_and_unlocks(first, metrics):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    for i in range(4):
+        now[0] = 0.6 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.8, 0.8), first, metrics=metrics))
+    for i in range(14):
+        now[0] = 0.72 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.9, 0.9), BENT,
+            metrics=((90, 0.9), (95, 0.9), (60, 0.9), (60, 0.9))))
+    assert controller.gesture.phase == "UNLOCK" and controller.click_anchor is None
+    assert controller.output_position == (500, 400)
+    backend.click.assert_not_called()
+
+
+@pytest.mark.parametrize("middle", [None, (float("nan"), 1.3)])
+def test_unknown_companion_measurement_does_not_generate_a_click(middle):
+    controller, backend, now = setup_controller()
+    lock_controller(controller, now)
+    for i in range(15):
+        now[0] = 0.6 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.8, 0.8), ("bent", "transition", "bent", "bent"),
+            metrics=((95, 1.0), middle, (60, 0.9), (60, 0.9))))
+    assert controller.gesture.holding and controller.output_position == (500, 400)
+    backend.click.assert_not_called()
+
+
+def test_partial_bends_cannot_create_a_click_in_move_mode():
+    controller, backend, now = setup_controller()
+    feed(controller, now, LEFT, 0, 10)
+    for i in range(15):
+        now[0] = 0.3 + i * 0.03
+        controller.update(TrackingSample(now[0], (0.7, 0.7), ("transition", "extended", "bent", "bent"),
+            metrics=((120, 1.14), (170, 1.35), (60, 0.9), (60, 0.9))))
+    assert not controller.gesture.holding
+    backend.click.assert_not_called()

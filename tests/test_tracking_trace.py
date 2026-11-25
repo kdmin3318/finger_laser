@@ -36,7 +36,7 @@ def test_recorded_lock_and_click_replay_same_fixed_coordinate_without_os_input(t
     assert result["clicks"] == [dict(button=button, screen=(500, 400)) for button in (mode, opposite, mode)]
     data = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert data[0]["context"]["screen_dpr"] == 2
-    assert data[0]["schema"] == 2 and data[0]["context"]["gesture_policy"] == "two_finger_lock_v1"
+    assert data[0]["schema"] == 2 and data[0]["context"]["gesture_policy"] == "two_finger_lock_v2"
     assert data[-1]["mouse"]["anchor"] is None
     assert data[-1]["mouse"]["gesture_state"] == "UNLOCK"
     assert all(row["mouse"]["screen"] == [500, 400] for row in data[1:])

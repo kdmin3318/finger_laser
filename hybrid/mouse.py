@@ -88,7 +88,7 @@ class MouseController:
                 # 이미 확정한 고정은 그대로 유지한다.
                 self.gesture.reset()
             event = self.gesture.update(sample.states, sample.timestamp,
-                                        can_lock=anchor is not None and middle_observed)
+                                        can_lock=anchor is not None and middle_observed, metrics=sample.metrics)
             if event == "lock":
                 self.click_anchor = anchor
                 self.motion.stop(now, anchor)

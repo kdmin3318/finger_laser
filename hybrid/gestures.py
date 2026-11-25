@@ -1,5 +1,8 @@
 """이동, 두 손가락 고정, 단일 굽힘 클릭, 동시 굽힘 해제 상태 머신."""
 from enum import Enum, auto
+import math
+
+GESTURE_POLICY = "two_finger_lock_v2"
 
 
 class GestureState(Enum):
@@ -31,6 +34,8 @@ class LockClickGesture:
         self.resume_frames = 0
         self.target_uncertain = False
         self.ready = False
+        self.effective_states = None
+        self.pose_rule = "categorical"
 
     @property
     def holding(self):
@@ -59,6 +64,27 @@ class LockClickGesture:
         self.pending_frames = 0
         self.resume_frames = 0
         self.target_uncertain = False
+        self.effective_states = None
+        self.pose_rule = "missing"
+
+    def _locked_pose(self, states, metrics):
+        """고정 후에만 초기 굽힘과 다른 손가락의 부분 동반 굽힘을 구분한다."""
+        if (metrics is None or len(metrics) < 2 or any(m is None or len(m) != 2
+                or not all(math.isfinite(v) for v in m) for m in metrics[:2])):
+            return states
+        index, middle = metrics[:2]
+        closing = lambda m: m[0] <= 125 and m[1] <= 1.16
+        retained = lambda m: m[0] >= 90 and m[1] >= 1.10
+        left = states[0] != "extended" and closing(index) and retained(middle)
+        right = states[1] != "extended" and closing(middle) and retained(index)
+        if left and right:
+            # 누가 먼저 접혔는지 모호하면 새 클릭 방향을 추정하지 않는다.
+            left, right = self.state == GestureState.LEFT_PENDING, self.state == GestureState.RIGHT_PENDING
+        if left:
+            return ("bent", "extended", *states[2:])
+        if right:
+            return ("extended", "bent", *states[2:])
+        return states
 
     def _pending(self, state, timestamp, duration):
         if (self.target_uncertain and self.state == state and self.last_certain is not None
@@ -72,7 +98,7 @@ class LockClickGesture:
         self.pending_frames += 1
         return self.pending_frames >= 3 and timestamp - self.pending_since >= duration
 
-    def update(self, states, timestamp, can_lock=False):
+    def update(self, states, timestamp, can_lock=False, metrics=None):
         if self.last_time is not None and timestamp <= self.last_time:
             return None
         if self.last_time is not None and timestamp - self.last_time > self.max_gap:
@@ -82,6 +108,11 @@ class LockClickGesture:
                 or any(s not in ("extended", "transition", "bent") for s in states[:2])):
             self.missing()
             return None
+        effective = (self._locked_pose(states, metrics)
+                     if self.holding and self.state != GestureState.LOCK_PENDING else states)
+        self.effective_states = effective
+        self.pose_rule = "target_bend_companion_retained" if effective != states else "categorical"
+        states = effective
         index, middle = states[:2]
         moving = (index, middle) == ("extended", "bent")
         both = (index, middle) == ("extended", "extended")

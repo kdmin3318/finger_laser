@@ -4,6 +4,7 @@ import json
 import math
 import time
 import uuid
+from hybrid.gestures import GESTURE_POLICY
 
 
 def plain(value):
@@ -28,7 +29,7 @@ class TrackingTrace:
         self.session = uuid.uuid4().hex
         self.last_flush = time.perf_counter()
         self.write(dict(event="session", schema=2,
-                        context=dict(context, gesture_policy="two_finger_lock_v1")))
+                        context=dict(context, gesture_policy=GESTURE_POLICY)))
 
     def write(self, record):
         if self.error is not None:
@@ -53,6 +54,7 @@ def mouse_snapshot(mouse):
         return None
     return dict(enabled=mouse.enabled, motion=mouse.tracking_state, phase=mouse.gesture.phase,
                 gesture_state=mouse.gesture.state.name, locked=mouse.gesture.holding, ready=mouse.gesture.ready,
+                gesture_pose=mouse.gesture.effective_states, pose_rule=mouse.gesture.pose_rule,
                 recovering=mouse.motion.recovering,
                 screen=mouse.output_position, anchor=mouse.click_anchor,
                 counts=dict(mouse.click_counts), clicked_at=mouse.last_click_position,
