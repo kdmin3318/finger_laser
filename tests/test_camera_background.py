@@ -30,6 +30,7 @@ def test_fullscreen_camera_cursor_and_laser_share_current_frame_coordinates(monk
     app = QApplication.instance() or QApplication([])
     screen = SimpleNamespace(geometry=lambda: QRect(0, 0, 1440, 900))
     background, laser = CameraBackground(screen), LaserOverlay(screen)
+    monkeypatch.setattr(background, "showFullScreen", background.show)
     tracker = Tracker((0, 0, 1, 1), ClassicDetector)
     tracker.detector = ClassicDetector()
     tracker.want_preview = False
@@ -44,7 +45,8 @@ def test_fullscreen_camera_cursor_and_laser_share_current_frame_coordinates(monk
     def publish(tip, states=LEFT):
         now[0] += 0.04
         tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
-        tracker.preview = np.zeros((h, w, 3), np.uint8)
+        tracker.preview = np.full((h, w, 3), 80, np.uint8)
+        tracker.camera_ready = True
         tracker.interaction = (now[0], tip, states)
         tracker.tracking_sample = TrackingSample(*tracker.interaction, source="fused",
             raw_mediapipe=tip, frame_size=frame_size)
@@ -57,6 +59,8 @@ def test_fullscreen_camera_cursor_and_laser_share_current_frame_coordinates(monk
         assert (laser.pos.x(), laser.pos.y()) == expected
         backend.move_to.assert_called_with(*expected)
         assert background.frame is tracker.preview
+        assert background.pointer == expected and background.pointer_visible
+        assert not laser.isVisible()  # 전체 화면 위에 별도 투명 창을 덮지 않는다.
     for _ in range(10):
         publish((0.5, 0.5))
     anchor = control.mouse.output_position
@@ -72,6 +76,39 @@ def test_fullscreen_camera_cursor_and_laser_share_current_frame_coordinates(monk
     app.processEvents()
 
 
+def test_camera_startup_and_failure_never_cover_desktop_with_empty_fullscreen(monkeypatch, tmp_path):
+    from apps import overlay
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(overlay, "CALIB_PATH", tmp_path / "calibration.json")
+    app = QApplication.instance() or QApplication([])
+    screen = SimpleNamespace(geometry=lambda: QRect(0, 0, 640, 480))
+    background, laser = CameraBackground(screen), LaserOverlay(screen)
+    tracker = Tracker((0, 0, 1, 1), ClassicDetector)
+    tracker.want_background, tracker.want_preview = True, False
+    tracker.detector = ClassicDetector()
+    control = ControlWindow(tracker, laser, (0, 0, 1, 1), mouse_backend=Mock(), camera_background=background)
+    control.timer.stop()
+    control.tick()
+    assert not background.isVisible() and not laser.isVisible()
+    assert control.isVisible() and "준비" in control.status.text()
+    tracker.preview = np.zeros((48, 64, 3), np.uint8)
+    control.tick()
+    assert not background.isVisible() and "검게" in control.status.text()
+    tracker.preview = np.full((48, 64, 3), 80, np.uint8)
+    tracker.camera_ready = True
+    control.tick()
+    assert background.isVisible() and not control.isVisible()
+    tracker.error = "unsupported camera mode"
+    control.tick()
+    assert not background.isVisible() and not laser.isVisible()
+    assert control.isVisible() and "unsupported camera mode" in control.status.text()
+    control.hide()
+    control.deleteLater()
+    background.deleteLater()
+    laser.deleteLater()
+    app.processEvents()
+
+
 def test_mouse_defaults_request_30fps_and_fullscreen_camera_without_roi_warp():
     args = parse_args(["--detector", "hybrid", "--mouse"])
     assert args.camera_background and tuple(args.roi) == (0, 0, 1, 1)
@@ -79,6 +116,10 @@ def test_mouse_defaults_request_30fps_and_fullscreen_camera_without_roi_warp():
     assert (args.camera_width, args.camera_height, args.camera_fps, args.opencv_threads) == (960, 540, 30, 1)
     classic = parse_args([])
     assert not classic.camera_configured and not classic.camera_background
+    compatible = parse_args(["--detector", "hybrid", "--mouse", "--camera-width", "640",
+                             "--camera-height", "480", "--no-camera-mjpeg"])
+    assert not compatible.camera_mjpeg
+    assert (compatible.camera_width, compatible.camera_height, compatible.camera_fps) == (640, 480, 30)
 
 
 @pytest.mark.parametrize("extra", [["--camera-fps", "0"], ["--camera-width", "-1"],
@@ -96,6 +137,7 @@ def test_camera_view_paints_hud_and_keeps_keyboard_and_close_controls(monkeypatc
     background = CameraBackground(SimpleNamespace(geometry=lambda: QRect(0, 0, 640, 480)))
     background.set_frame(np.zeros((360, 640, 3), np.uint8))
     background.set_hud("MOVE / 검지 끝 / q: 종료")
+    background.set_pointer((320, 240), True)
     key_handler, closed = Mock(), Mock()
     background.key_handler, background.close_handler = key_handler, closed
     key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Q, Qt.KeyboardModifier.NoModifier)
@@ -103,7 +145,10 @@ def test_camera_view_paints_hud_and_keeps_keyboard_and_close_controls(monkeypatc
     key_handler.assert_called_once_with(key)
     background.show()
     app.processEvents()
-    assert background.grab().size().width() == 640
+    shot = background.grab()
+    assert shot.size().width() == 640
+    center = shot.toImage().pixelColor(320, 240)
+    assert center.red() > 220 and center.green() > 220 and center.blue() > 220
     background.close()
     closed.assert_called_once()
     background.deleteLater()

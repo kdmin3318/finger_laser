@@ -3,8 +3,8 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter
+from PySide6.QtCore import QPointF, QRect, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 
@@ -33,6 +33,11 @@ class CameraBackground(QWidget):
         self.frame = self.image = self.frame_size = None
         self.hud = "카메라 준비 중… (q: 종료)"
         self.key_handler = self.close_handler = None
+        self.pointer, self.pointer_visible = None, False
+
+    def set_pointer(self, position, visible):
+        self.pointer, self.pointer_visible = position, visible
+        self.update()
 
     def set_hud(self, text):
         if text != self.hud:
@@ -81,4 +86,16 @@ class CameraBackground(QWidget):
         painter.drawText(QRect(10, 4, self.width() - 20, 42),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
                          self.hud)
+        if self.pointer_visible and self.pointer is not None:
+            point = QPointF(self.pointer[0] - self.x(), self.pointer[1] - self.y())
+            glow = QRadialGradient(point, 34)
+            glow.setColorAt(0, QColor(255, 30, 10, 240))
+            glow.setColorAt(0.3, QColor(255, 0, 0, 150))
+            glow.setColorAt(1, QColor(255, 0, 0, 0))
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(glow)
+            painter.drawEllipse(point, 34, 34)
+            painter.setBrush(Qt.GlobalColor.white)
+            painter.drawEllipse(point, 2, 2)
         painter.end()

@@ -98,6 +98,7 @@ class Tracker(threading.Thread):
         self.debug_info = None
         self.camera_options = camera_options
         self.camera_info = None
+        self.camera_ready = False
         self.preview_details = preview_details
         self.want_background = False
 
@@ -125,6 +126,7 @@ class Tracker(threading.Thread):
                     self.error = "프레임을 읽지 못했습니다."
                     break
                 frame = np.ascontiguousarray(frame[:, ::-1])  # 거울 모드
+                camera_ready = bool(frame.size and np.max(frame) > 8)
                 if classic:
                     self._handle_commands(frame)
                 out = self.detector.detect(frame)
@@ -145,6 +147,7 @@ class Tracker(threading.Thread):
                     self.active, self.fingers = out.active, out.fingers
                     self.fps = fps
                     self.preview = preview
+                    self.camera_ready = camera_ready
                     self.interaction = (captured_at, out.tip, getattr(out, "finger_states", None))
                     self.tracking_sample = TrackingSample(*self.interaction,
                         source=getattr(out, "source", "classic"),
@@ -468,6 +471,8 @@ class ControlWindow(QWidget):
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.allow_roi_edges = allow_roi_edges
         self.camera_background = camera_background
+        self._background_ready = False
+        self._camera_wait_started = time.perf_counter()
         self.gate, self.classic = gate, classic
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
@@ -531,12 +536,28 @@ class ControlWindow(QWidget):
                 self.mouse.reset()
             self.status.setText(f"에러: {self.tracker.error}")
             if self.camera_background is not None:
-                self.camera_background.set_hud(f"카메라 오류: {self.tracker.error}\nq: 종료")
+                self._show_camera_problem(f"카메라 오류: {self.tracker.error}\nq: 종료")
             return
         tip, tip_time, active, preview, fps, sample = self.tracker.latest_bundle()
         self.mapping_camera_size = sample.frame_size
         if self.camera_background is not None:
+            if preview is None or not self.tracker.camera_ready:
+                elapsed = time.perf_counter() - self._camera_wait_started
+                message = ("카메라 영상이 검게 들어옵니다. 카메라 가림/조명/다른 앱의 사용 여부를 확인하세요."
+                           if preview is not None else
+                           "카메라 영상을 기다리고 있습니다. 다른 앱의 카메라 사용 여부를 확인하세요."
+                           if elapsed >= 10 else "카메라 영상을 준비 중입니다… 첫 영상이 확인되면 전체 화면으로 전환합니다.")
+                self._show_camera_problem(message + "\nq: 종료")
+                return
             self.camera_background.set_frame(preview, sample.frame_size)
+            if not self._background_ready:
+                self._background_ready = True
+                self.camera_background.showFullScreen()
+                self.overlay.hide()  # 전체 화면 영상과 레이저는 한 창에서 합성한다.
+                if not self.tracker.want_preview:
+                    self.hide()
+                self.camera_background.activateWindow()
+                self.camera_background.setFocus()
         found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
         visible = found and (active or not self.gate)
         if self.cal is not None:
@@ -563,6 +584,12 @@ class ControlWindow(QWidget):
             geo = self.overlay.geometry()
             self.target = QPointF(position[0] - geo.x(), position[1] - geo.y()) if visible else None
         self.overlay.step(self.target, visible, immediate=shared_mouse)
+        if self.camera_background is not None:
+            pos = self.overlay.pos
+            geo = self.overlay.geometry()
+            self.camera_background.set_pointer(
+                (pos.x() + geo.x(), pos.y() + geo.y()) if pos is not None else None,
+                visible and self.overlay.enabled)
         if self.trace is not None:
             from hybrid.coordinates import map_mouse_point
             from hybrid.trace import mouse_snapshot
@@ -637,6 +664,16 @@ class ControlWindow(QWidget):
                 f"추적 {fps:.1f} fps{camera_text} · {hud_state} · "
                 f"L/R {self.mouse.click_counts['left']}/{self.mouse.click_counts['right']} · q: 종료 · p: 보조 미리보기 · m: 마우스 전환\n"
                 + self.mouse.instruction)
+
+    def _show_camera_problem(self, message):
+        self._background_ready = False
+        if self.mouse is not None:
+            self.mouse.reset()
+        self.camera_background.hide()
+        self.camera_background.set_pointer(None, False)
+        self.overlay.hide()
+        self.status.setText(message)
+        self.show()
 
     def _mouse_point(self, tip):
         from hybrid.coordinates import map_mouse_point
@@ -885,6 +922,8 @@ def parse_args(argv=None):
     ap.add_argument("--camera-width", type=int, help="요청 카메라 폭 (마우스 기본 960, classic 기본 1280)")
     ap.add_argument("--camera-height", type=int, help="요청 카메라 높이 (마우스 기본 540, classic 기본 720)")
     ap.add_argument("--camera-fps", type=float, help="요청 촬영 FPS (마우스 기본 30, 실제 지원 여부는 장치 설정 확인)")
+    ap.add_argument("--camera-mjpeg", action=argparse.BooleanOptionalAction, default=None,
+                    help="MJPG 요청 여부. 검은 영상/호환성 문제에는 --no-camera-mjpeg 사용")
     ap.add_argument("--opencv-threads", type=int, help="OpenCV 작업 스레드 수 (마우스 기본 1)")
     ap.add_argument("--debug-tracking", action="store_true", help="FPS/처리 시간/검출기/클릭 상태 표시 및 1초 간격 출력")
     ap.add_argument("--trace-tracking", type=Path, metavar="JSONL", help="관절/원시 좌표/ROI/변환/클릭 이력을 JSONL로 기록")
@@ -898,7 +937,8 @@ def parse_args(argv=None):
     if args.camera_background and (args.use_calibration or args.roi is not None and tuple(args.roi) != (0, 0, 1, 1)):
         ap.error("전체 화면 손끝 일치 모드에서는 ROI/보정을 변경할 수 없습니다. --no-camera-background로 전환하세요.")
     args.camera_configured = args.mouse or any(v is not None for v in
-        (args.camera_width, args.camera_height, args.camera_fps))
+        (args.camera_width, args.camera_height, args.camera_fps, args.camera_mjpeg))
+    args.camera_mjpeg = args.mouse if args.camera_mjpeg is None else args.camera_mjpeg
     args.camera_width = args.camera_width if args.camera_width is not None else (960 if args.mouse else 1280)
     args.camera_height = args.camera_height if args.camera_height is not None else (540 if args.mouse else 720)
     args.camera_fps = args.camera_fps if args.camera_fps is not None else (30.0 if args.mouse else None)
@@ -926,7 +966,7 @@ def main():
     if args.opencv_threads is not None:
         cv2.setNumThreads(args.opencv_threads)
     camera_options = (dict(width=args.camera_width, height=args.camera_height,
-                           fps=args.camera_fps, mjpeg=args.mouse) if args.camera_configured else None)
+                           fps=args.camera_fps, mjpeg=args.camera_mjpeg) if args.camera_configured else None)
 
     if args.detector in ("classic", "hybrid"):
         def make_detector():
@@ -982,9 +1022,9 @@ def main():
     if args.camera_background:
         from apps.camera_background import CameraBackground
         background = CameraBackground(screen)
-        background.showFullScreen()
     overlay = LaserOverlay(screen)
-    overlay.show()
+    if background is None:
+        overlay.show()
     mouse_backend = None
     if args.mouse:
         from hybrid.windows_mouse import WindowsMouseBackend
@@ -1001,10 +1041,7 @@ def main():
     if background is not None:
         background.key_handler = control.keyPressEvent
         background.close_handler = control.close
-        background.activateWindow()
-        background.setFocus()
-    else:
-        control.show()
+    control.show()
 
     # Qt 이벤트 루프 중에도 터미널 Ctrl+C 로 끌 수 있게
     signal.signal(signal.SIGINT, lambda *_: control.close())
