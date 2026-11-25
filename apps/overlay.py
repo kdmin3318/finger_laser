@@ -428,13 +428,15 @@ class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
     def __init__(self, tracker, overlay, roi, gate=True, classic=True, mouse_backend=None, trace_writer=None,
-                 use_saved_calibration=True, dpi_info=None):
+                 use_saved_calibration=None, dpi_info=None):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.gate, self.classic = gate, classic
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
         geo = overlay.geometry()
+        if use_saved_calibration is None:
+            use_saved_calibration = mouse_backend is None
         self.use_saved_calibration = use_saved_calibration
         self.homography, info = load_calibration(geo.width(), geo.height()) if use_saved_calibration else (None, None)
         self.calib_err = info["mean_err_px"] if info else None
@@ -442,7 +444,8 @@ class ControlWindow(QWidget):
             print("Calibration " + json.dumps(dict(active=self.homography is not None,
                   ignored=not use_saved_calibration, logical_size=(geo.width(), geo.height()),
                   stored_screen_units=info.get("screen_coordinate_space", "legacy_qt_logical") if info else None,
-                  stored_dpr=info.get("screen_dpr") if info else None)), flush=True)
+                  stored_dpr=info.get("screen_dpr") if info else None,
+                  roi=roi, mapping="calibrated" if self.homography is not None else "roi")), flush=True)
         self.calibration_info = info
         self.mapping_camera_size = None
         self.last_mapping = None
@@ -784,12 +787,12 @@ class ControlWindow(QWidget):
         e.accept()
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="손끝 레이저 포인터 오버레이")
     ap.add_argument("--screen", type=int, default=None, help="오버레이를 띄울 모니터 번호 (기본: 주 모니터)")
-    ap.add_argument("--roi", type=float, nargs=4, default=POINT_ROI,
+    ap.add_argument("--roi", type=float, nargs=4, default=None,
                     metavar=("X0", "Y0", "X1", "Y1"),
-                    help="화면 전체에 대응시킬 카메라 영역(0~1 정규화, 미리보기의 노란 사각형)")
+                    help="화면 대응 영역(0~1, 마우스 기본: 전체 카메라, 레이저 기본: 오른쪽 노란 사각형)")
     ap.add_argument("--detector", choices=("classic", "mediapipe", "hybrid"), default="classic",
                     help="classic: 직접 구현(기본), mediapipe: 비교용, hybrid: 두 검출기 결합")
     ap.add_argument("--region", type=float, nargs=4, default=DEFAULT_REGION, metavar=("X0", "Y0", "X1", "Y1"),
@@ -798,8 +801,13 @@ def main():
     ap.add_argument("--mouse", action="store_true", help="hybrid 모드에서 커서 이동과 좌/우클릭 사용 (Windows)")
     ap.add_argument("--debug-tracking", action="store_true", help="FPS/처리 시간/검출기/클릭 상태 표시 및 1초 간격 출력")
     ap.add_argument("--trace-tracking", type=Path, metavar="JSONL", help="관절/원시 좌표/ROI/변환/클릭 이력을 JSONL로 기록")
-    ap.add_argument("--ignore-calibration", action="store_true", help="저장 파일을 보존하고 이번 실행에서는 기존 보정을 사용하지 않음")
-    args = ap.parse_args()
+    calibration = ap.add_mutually_exclusive_group()
+    calibration.add_argument("--ignore-calibration", action="store_true", help="저장 파일을 보존하고 이번 실행에서는 기존 보정을 사용하지 않음")
+    calibration.add_argument("--use-calibration", action="store_true", help="저장 보정을 불러옴 (마우스 모드는 기본적으로 저장 보정을 사용하지 않음)")
+    args = ap.parse_args(argv)
+    if args.roi is None:
+        args.roi = (0.0, 0.0, 1.0, 1.0) if args.mouse else POINT_ROI
+    args.ignore_calibration = args.ignore_calibration or (args.mouse and not args.use_calibration)
     from hybrid.coordinates import valid_roi
     if not valid_roi(args.roi) or not valid_roi(args.region):
         ap.error("--roi와 --region은 0~1 범위에서 X0 < X1, Y0 < Y1이어야 합니다.")
@@ -807,6 +815,11 @@ def main():
         ap.error("--mouse는 --detector hybrid와 함께 사용하세요.")
     if args.mouse and sys.platform != "win32":
         ap.error("--mouse는 Windows에서 지원합니다.")
+    return args
+
+
+def main():
+    args = parse_args()
 
     if args.detector in ("classic", "hybrid"):
         def make_detector():
@@ -849,7 +862,7 @@ def main():
                 screens=[dict(name=s.name(), geometry=[s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height()],
                               dpr=s.devicePixelRatio()) for s in screens]))
         except OSError as exc:
-            ap.error(f"추적 기록 파일을 열 수 없습니다: {exc}")
+            raise SystemExit(f"추적 기록 파일을 열 수 없습니다: {exc}") from exc
     tracker = Tracker(tuple(args.roi), make_detector, debug=args.debug_tracking or trace is not None)
     tracker.start()
     overlay = LaserOverlay(screen)

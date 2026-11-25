@@ -62,7 +62,15 @@ class BendHistory:
                   if r.sample.metrics is not None and r.sample.metrics[finger] is not None]
         chain = recent + [PoseRecord(sample, None, mode)]
         start = len(chain) - 1
-        while start > 0 and chain[start - 1].sample.metrics[finger][0] - chain[start].sample.metrics[finger][0] >= 0.2:
+        while start > 0:
+            previous = chain[start - 1].sample.metrics[finger]
+            following = chain[start].sample.metrics[finger]
+            angle_step, ratio_step = previous[0] - following[0], previous[1] - following[1]
+            # 카메라를 향해 접으면 PIP 각도보다 손끝 길이 비율이 먼저 줄어들 수 있다.
+            # 각도 또는 길이가 연속 감소하고 다른 계측값이 펴짐을 나타내지 않아야 한다.
+            if not (angle_step >= 0.2 and ratio_step >= -0.01
+                    or ratio_step >= 0.002 and angle_step >= -0.5):
+                break
             start -= 1
         if len(chain) - 1 - start >= 3:
             before = chain[start]
@@ -71,7 +79,8 @@ class BendHistory:
                         if before_vector is not None and current_vector is not None
                         else math.dist(before.sample.tip, sample.tip))
             drop = before.sample.metrics[finger][0] - current[0]
-            if drop >= 1 and relative >= 0.001 and before.screen is not None:
+            ratio_drop = before.sample.metrics[finger][1] - current[1]
+            if (drop >= 1 or ratio_drop >= 0.01) and relative >= 0.001 and before.screen is not None:
                 return BendOnset(before.sample.timestamp, before.screen, mode,
                                  before.sample.metrics[finger][0], current[0], "sustained_closing_trend")
         angle_drop, ratio_drop = reference[0] - current[0], reference[1] - current[1]

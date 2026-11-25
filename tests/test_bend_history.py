@@ -97,3 +97,29 @@ def test_gradual_subdegree_steps_use_sustained_trend_not_late_folded_position():
     assert c.click_onset.reason == "sustained_closing_trend"
     assert c.last_click_position == (500, 400)
     backend.click.assert_called_once_with("left")
+
+
+@pytest.mark.parametrize("mode", ["left", "right"])
+def test_foreshortened_bend_uses_length_trend_before_angle_changes(mode):
+    from dataclasses import replace
+    c, backend, now = setup_controller()
+    finger = 0 if mode == "left" else 1
+
+    def sample(timestamp, ratio, tip):
+        original = observation(timestamp, 175, tip, mode, bent=ratio <= 1.02)
+        measured = list(original.metrics)
+        measured[finger] = (175, ratio)
+        vectors = list(original.finger_vectors)
+        vectors[finger] = (0, -0.2 * ratio / 1.35, 0)
+        return replace(original, metrics=tuple(measured), finger_vectors=tuple(vectors))
+
+    for i in range(10):
+        now[0] = i * 0.03
+        c.update(sample(now[0], 1.35, (0.5, 0.5)))
+    for i in range(1, 81):
+        now[0] = 0.27 + i * 0.03
+        ratio = max(0.98, 1.35 - i * 0.005)
+        c.update(sample(now[0], ratio, (0.5 + i * 0.003, 0.5)))
+    assert c.click_onset.reason == "sustained_closing_trend"
+    assert c.last_click_position == (500, 400)
+    backend.click.assert_called_once_with(mode)

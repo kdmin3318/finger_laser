@@ -188,3 +188,66 @@ def test_monitor_origin_change_keeps_local_homography_but_clears_global_click_an
     assert window.homography is h
     assert window.mouse.click_anchor is None
     window.mouse.backend.click.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["left", "right"])
+def test_uncalibrated_default_at_200_percent_tracks_outside_old_roi_and_clicks_prebend(control, mode):
+    from tests.test_bend_history import observation
+    window, tracker, now = control
+    args = overlay.parse_args(["--detector", "hybrid", "--mouse", "--debug-tracking"])
+    window.roi = args.roi
+    window.overlay.setGeometry(QRect(0, 0, 1440, 900))
+    assert window.homography is None and args.ignore_calibration
+
+    def publish(tip, angle=180, bent=False):
+        now[0] += 0.03
+        sample = observation(now[0], angle, tip, mode, bent=bent)
+        tracker.tip, tracker.tip_time, tracker.active = tip, now[0], True
+        tracker.interaction = (now[0], tip, sample.states)
+        tracker.tracking_sample = sample
+        window.tick()
+
+    for _ in range(10):
+        publish((0.5, 0.5))
+    assert window.mouse.output_position == (720, 450)
+    for _ in range(10):
+        publish((0.35, 0.6))
+    anchor = window.mouse.output_position
+    assert anchor == (504, 539)
+    for _ in range(5):
+        publish((0.45, 0.7), angle=175)
+        assert window.mouse.output_position == anchor
+    for _ in range(10):
+        publish((0.6, 0.8), angle=105, bent=True)
+    assert window.mouse.last_click_position == anchor
+    window.mouse.backend.click.assert_called_once_with(mode)
+    assert window.overlay.pos.x() == anchor[0] and window.overlay.pos.y() == anchor[1]
+
+
+def test_mouse_default_does_not_load_an_existing_calibration(control, monkeypatch, tmp_path):
+    window, tracker, now = control
+    saved = tmp_path / "calibration.json"
+    saved.write_text("existing saved calibration", encoding="utf-8")
+    monkeypatch.setattr(overlay, "CALIB_PATH", saved)
+    loader = Mock(side_effect=AssertionError("default mouse must not load saved calibration"))
+    monkeypatch.setattr(overlay, "load_calibration", loader)
+    isolated = overlay.ControlWindow(tracker, window.overlay, (0, 0, 1, 1), mouse_backend=Mock())
+    isolated.timer.stop()
+    isolated._restore_preview_points()
+    loader.assert_not_called()
+    assert saved.read_text(encoding="utf-8") == "existing saved calibration"
+    isolated.deleteLater()
+
+
+@pytest.mark.parametrize("options,roi,ignored", [
+    ([], overlay.POINT_ROI, False),
+    (["--mouse", "--detector", "hybrid"], (0, 0, 1, 1), True),
+    (["--mouse", "--detector", "hybrid", "--use-calibration"], (0, 0, 1, 1), False),
+    (["--mouse", "--detector", "hybrid", "--roi", "0.2", "0.1", "0.8", "0.9"], (0.2, 0.1, 0.8, 0.9), True),
+    (["--ignore-calibration"], overlay.POINT_ROI, True),
+])
+def test_mapping_defaults_and_explicit_overrides(options, roi, ignored):
+    args = overlay.parse_args(options)
+    assert tuple(args.roi) == tuple(roi)
+    assert args.ignore_calibration == ignored
+    assert tuple(args.region) == overlay.DEFAULT_REGION
