@@ -41,7 +41,8 @@ def test_windowed_camera_cursor_and_laser_share_current_frame_coordinates(monkey
     app.processEvents()
     assert control.video is background and background.parentWidget() is control
     assert not background.isWindow()
-    assert "C:" in control.shortcuts.text() and "X:" in control.shortcuts.text()
+    assert "c 캘리브레이션" in control.windowTitle() and "x 캘리브레이션 지우기" in control.windowTitle()
+    assert control.layout().count() == 2
     now = [100.0]
     control.mouse.clock = lambda: now[0]
     w, h = frame_size

@@ -510,7 +510,9 @@ class ControlWindow(QWidget):
             self.mouse = MouseController(mouse_backend, self._mouse_point, direct=camera_background is not None)
         self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
                             "c 캘리브레이션, x 캘리브레이션 지우기"
-                            + (", b 배경, s 피부색)" if classic else ")"))
+                            + (", b 배경, s 피부색" if classic else "")
+                            + (", m 마우스" if mouse_backend is not None else "")
+                            + (", v 손끝 일치/바탕화면" if camera_background is not None else "") + ")")
         # 기존 미리보기/상태 창을 유지하고 같은 미리보기 안에 포인터를 그린다.
         self.video = camera_background if camera_background is not None else QLabel("카메라 준비 중...")
         if camera_background is not None:
@@ -528,16 +530,6 @@ class ControlWindow(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(self.video, 1)
         lay.addWidget(self.status)
-        self.shortcuts = QLabel("Space: 레이저 · P: 미리보기 · G: 검지 조건"
-                               + (" · M: 마우스" if mouse_backend is not None else "")
-                               + (" · B: 배경 · S: 피부색" if classic else "")
-                               + " · C: 보정 · X: 보정 지우기"
-                               + (" · V: 손끝 일치/바탕화면" if camera_background is not None else ""))
-        self.shortcuts.setWordWrap(True)
-        lay.addWidget(self.shortcuts)
-        self.window_help = QLabel("최소화하면 계속 작동합니다. 창 닫기 또는 q는 프로그램 종료입니다.")
-        self.window_help.setWordWrap(True)
-        lay.addWidget(self.window_help)
         self.resize(720, 470)
 
         self.timer = QTimer(self)
@@ -648,6 +640,7 @@ class ControlWindow(QWidget):
         if self.mouse is not None:
             extra += " · 마우스 " + ("켜짐" if self.mouse.enabled else "일시정지") + " (m 전환)"
             extra += f" · {self.mouse.gesture.phase} · 고정 좌표 {self.mouse.click_anchor}"
+            extra += f" · 클릭 L/R {self.mouse.click_counts['left']}/{self.mouse.click_counts['right']}"
             poses = self.mouse.finger_states
             extra += (f"\n검지 {poses[0]} · 중지 {poses[1]}" if poses else "\n손가락 자세 확인 중")
             extra += f" · {self.mouse.instruction}"
@@ -1075,11 +1068,11 @@ def main():
                             classic=args.detector in ("classic", "hybrid"), mouse_backend=mouse_backend, trace_writer=trace,
                             use_saved_calibration=not args.ignore_calibration, dpi_info=dpi_info,
                             allow_roi_edges=args.allow_roi_edges, camera_background=background)
-    # 메뉴가 화면 아래로 잘리지 않도록 컨트롤 창을 화면 안쪽 위에 배치한다.
+    # 최초 팀 UI처럼 오른쪽 아래에 작은 미리보기/상태 창을 둔다.
     avail = screen.availableGeometry()
-    control_width = min(720, avail.width() - 32)
-    control.resize(control_width, min(600, avail.height() - 64))
-    control.move(avail.right() - control_width - 16, avail.top() + 24)
+    control_width, control_height = min(520, avail.width() - 32), min(360, avail.height() - 64)
+    control.resize(control_width, control_height)
+    control.move(avail.right() - control_width - 16, avail.bottom() - control_height - 48)
     control.show()
 
     # Qt 이벤트 루프 중에도 터미널 Ctrl+C 로 끌 수 있게

@@ -333,7 +333,10 @@ def test_original_shortcuts_remain_without_added_button_grid(control):
     from PySide6.QtWidgets import QPushButton
     window, tracker, now = control
     assert not window.findChildren(QPushButton)
-    assert "B:" in window.shortcuts.text() and "M:" in window.shortcuts.text()
+    assert window.layout().count() == 2
+    assert window.layout().itemAt(0).widget() is window.video
+    assert window.layout().itemAt(1).widget() is window.status
+    assert "b 배경" in window.windowTitle() and "m 마우스" in window.windowTitle()
     def press(key):
         window.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
     press(Qt.Key.Key_B)
@@ -362,7 +365,16 @@ def test_minimizing_menu_keeps_tracking_and_desktop_mouse_control_running(contro
         tracker.interaction = (now[0], tracker.tip, LEFT)
         window.tick()
     assert window.mouse.output_position[0] > initial[0]
-    assert "최소화" in window.window_help.text() and "종료" in window.window_help.text()
+    anchor = window.mouse.output_position
+    frames(window, tracker, now, RIGHT, 10)
+    frames(window, tracker, now, LEFT_CLICK, 15)
+    assert window.mouse.last_click_position == anchor
+    frames(window, tracker, now, RIGHT, 10)
+    frames(window, tracker, now, LEFT, 15)
+    assert window.mouse.click_counts == {"left": 1, "right": 1}
+    assert window.mouse.last_click_position == window.mouse.output_position == anchor
+    assert window.mouse.backend.click.call_args_list[0].args == ("left",)
+    assert window.mouse.backend.click.call_args_list[1].args == ("right",)
     window.timer.stop()
 
 
