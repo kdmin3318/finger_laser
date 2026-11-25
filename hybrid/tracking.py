@@ -2,6 +2,8 @@
 import math
 from dataclasses import dataclass
 
+TRACKING_GRACE = 0.25  # 처리 지연과 짧은 검출 공백에 같은 기준을 사용한다.
+
 
 @dataclass(frozen=True)
 class TrackingSample:

@@ -6,11 +6,11 @@ from hybrid.coordinates import normalized_point
 from hybrid.gestures import GestureState, LockClickGesture
 from hybrid.history import StablePointerHistory
 from hybrid.motion import CursorMotion
-from hybrid.tracking import TrackingSample
+from hybrid.tracking import TRACKING_GRACE, TrackingSample
 
 
 class MouseController:
-    def __init__(self, backend, map_point, clock=None, stale_after=0.25):
+    def __init__(self, backend, map_point, clock=None, stale_after=TRACKING_GRACE):
         self.backend, self.map_point = backend, map_point
         self.clock = clock or time.perf_counter
         self.stale_after = stale_after
@@ -28,6 +28,7 @@ class MouseController:
         self.history.clear()
         self.last_sample = self.output_position = self.click_anchor = None
         self.last_valid_time = None
+        self.sample_age_ms = None
         self.can_coast = self.sample_moving = False
         self.tracking_state, self.rejection_reason = "idle", None
 
@@ -48,6 +49,7 @@ class MouseController:
         now = self.clock()
         try:
             age = now - sample.timestamp
+            self.sample_age_ms = age * 1000
             fresh_tip = 0 <= age <= self.stale_after and normalized_point(sample.tip)
             if (not fresh_tip or sample.states is None or len(sample.states) != 4
                     or sample.status != "tracked"):
@@ -65,6 +67,7 @@ class MouseController:
                 self.motion.stop(now)
                 return
             self.last_sample, self.last_valid_time = sample.timestamp, now
+            self.rejection_reason = None
             self.sample_moving = False
             anchor = self.history.anchor(sample.timestamp)
             event = self.gesture.update(sample.states, sample.timestamp, can_lock=anchor is not None)
@@ -113,6 +116,11 @@ class MouseController:
             self.reset()
 
     def _missing(self, sample, now, fresh_tip):
+        age = now - sample.timestamp
+        self.rejection_reason = ("future_sample" if age < 0 else "stale_sample" if age > self.stale_after
+                                 else "invalid_camera_coordinate" if not normalized_point(sample.tip)
+                                 else "missing_finger_states" if sample.states is None or len(sample.states) != 4
+                                 else "tracking_" + sample.status)
         self.history.clear()
         self.sample_moving = False
         self.gesture.missing()
@@ -125,7 +133,7 @@ class MouseController:
             self.click_anchor = None
         if fresh_tip and sample.status == "fallback" and sample.source == "classic" and self.can_coast:
             self.last_valid_time = now
-        recent = self.last_valid_time is not None and now - self.last_valid_time <= 0.25
+        recent = self.last_valid_time is not None and now - self.last_valid_time <= TRACKING_GRACE
         self.tracking_state = ("fallback" if sample.status == "fallback" else "coasting") if recent else "lost"
         if recent and fresh_tip and self.can_coast and sample.status in ("coasting", "fallback"):
             if sample.timestamp != self.last_sample:
@@ -138,7 +146,9 @@ class MouseController:
             self.motion.stop(now)
         if not recent:
             self.can_coast = False
-        self.last_sample = sample.timestamp
+        if (0 <= age <= self.stale_after
+                and (self.last_sample is None or sample.timestamp > self.last_sample)):
+            self.last_sample = sample.timestamp
 
     def _reject_mapping(self, now):
         self.history.clear()

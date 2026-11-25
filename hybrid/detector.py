@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from hybrid.tracking import IndexTracker, finger_metrics, finger_states
+from hybrid.tracking import TRACKING_GRACE, IndexTracker, finger_metrics, finger_states
 from hybrid.coordinates import normalized_point
 from pointer.detector import ClassicDetector, Detection
 
@@ -43,7 +43,7 @@ class HybridDetector(ClassicDetector):
         self.last_observed_time = None
         self.last_tip = self.classic_anchor = None
         self.fusion_offset = None
-        self.coast_time = 0.18
+        self.coast_time = TRACKING_GRACE
         self.last_landmarks = None
 
     def detect(self, frame):

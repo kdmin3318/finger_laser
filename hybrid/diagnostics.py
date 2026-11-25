@@ -1,5 +1,5 @@
 """선택적 실행 계측. 카메라 처리 FPS와 단계별 지연, 검출기 전환을 구분한다."""
-from collections import deque
+from collections import Counter, deque
 from statistics import mean
 
 
@@ -15,10 +15,14 @@ class TrackingDiagnostics:
         self.rows = deque(maxlen=window)
         self.previous_source = self.previous_status = None
         self.switches = self.dropouts = self.losses = self.recoveries = 0
+        self.rejections = Counter()
 
     def record(self, timestamp, capture_ms, preview_ms, frame_age_ms, out):
         source = getattr(out, "source", "mediapipe" if "mediapipe" in out.timings else "classic")
         status = getattr(out, "tracking_state", "tracked" if out.tip is not None else "lost")
+        rejection = getattr(out, "rejection", None)
+        if rejection:
+            self.rejections[rejection] += 1
         if self.previous_source is not None and source != self.previous_source:
             self.switches += 1
         if status != self.previous_status:
@@ -38,7 +42,8 @@ class TrackingDiagnostics:
         result.update(fps=(len(self.rows) - 1) / span if span > 0 else 0,
                       frame_p95_ms=distribution([row["frame_age_ms"] for row in self.rows])["p95"],
                       source=source, status=status, switches=self.switches,
-                      dropouts=self.dropouts, losses=self.losses, recoveries=self.recoveries)
+                      dropouts=self.dropouts, losses=self.losses, recoveries=self.recoveries,
+                      rejection=rejection, rejections=dict(self.rejections))
         return result
 
 
@@ -48,9 +53,13 @@ def format_debug(info, mouse=None):
             f"capture={info['capture_ms']:.1f}ms preview={info['preview_ms']:.1f}ms "
             f"age={info['frame_age_ms']:.1f}ms p95={info['frame_p95_ms']:.1f}ms\n"
             f"source={info['source']} hand={info['status']} switches={info['switches']} "
-            f"dropouts={info['dropouts']} losses={info['losses']} returns={info['recoveries']}")
+            f"dropouts={info['dropouts']} losses={info['losses']} returns={info['recoveries']} "
+            f"detector_reject={info.get('rejection')} rejects={info.get('rejections', {})}")
     if mouse is not None:
         text += (f" motion={mouse.tracking_state} click={mouse.gesture.phase} "
+                 f"state={mouse.gesture.state.name} ready={mouse.gesture.ready} "
+                 f"anchor={mouse.click_anchor} sample_age_ms={mouse.sample_age_ms} "
+                 f"input_reject={mouse.rejection_reason} "
                  f"xy={mouse.output_position} L/R={mouse.click_counts['left']}/{mouse.click_counts['right']} "
                  f"last_click={mouse.last_click_position}")
     return text

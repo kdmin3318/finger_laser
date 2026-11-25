@@ -139,3 +139,13 @@ def test_move_ignores_legacy_bend_prediction_metrics():
     assert controller.output_position[0] > 550
     assert not controller.gesture.holding
     backend.click.assert_not_called()
+
+
+def test_future_sample_does_not_poison_following_valid_move_timestamps():
+    controller, backend, now = setup_controller()
+    now[0] = 1
+    controller.update((2, (0.9, 0.9), LEFT))
+    assert controller.rejection_reason == "future_sample"
+    controller.update((1, (0.5, 0.5), LEFT))
+    assert controller.output_position == (500, 400)
+    assert controller.rejection_reason is None

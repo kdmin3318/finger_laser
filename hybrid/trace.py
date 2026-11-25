@@ -27,7 +27,8 @@ class TrackingTrace:
         self.error = None
         self.session = uuid.uuid4().hex
         self.last_flush = time.perf_counter()
-        self.write(dict(event="session", schema=1, context=context))
+        self.write(dict(event="session", schema=2,
+                        context=dict(context, gesture_policy="two_finger_lock_v1")))
 
     def write(self, record):
         if self.error is not None:
@@ -56,4 +57,5 @@ def mouse_snapshot(mouse):
                 screen=mouse.output_position, anchor=mouse.click_anchor,
                 counts=dict(mouse.click_counts), clicked_at=mouse.last_click_position,
                 rejection=mouse.rejection_reason,
+                sample_age_ms=mouse.sample_age_ms,
                 history=[dict(timestamp=t, screen=p) for t, p in mouse.history.records])

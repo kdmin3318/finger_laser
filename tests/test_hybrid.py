@@ -268,3 +268,20 @@ def test_classic_displacement_cannot_accumulate_outside_normalized_camera(monkey
     out = detector.detect(frame)
     assert out.tip == initial
     assert out.rejection == "invalid_classic_fallback"
+
+
+def test_two_hundred_ms_landmark_gap_holds_index_without_inventing_finger_states(monkeypatch):
+    now = [1.0]
+    monkeypatch.setattr(ClassicDetector, "detect", lambda *_: Detection())
+    mp = Mock(landmarks=landmarks())
+    mp.detect.return_value = Detection(tip=(0.8, 0.3), fingers=1)
+    detector = HybridDetector(landmark_detector=mp, clock=lambda: now[0])
+    frame = np.zeros((72, 128, 3), np.uint8)
+    first = detector.detect(frame)
+    mp.landmarks = None
+    now[0] += 0.2
+    held = detector.detect(frame)
+    assert held.tracking_state == "coasting" and held.tip == first.tip
+    assert held.finger_states is None and held.rejection == "missing_landmarks"
+    now[0] += 0.1
+    assert detector.detect(frame).tracking_state == "lost"

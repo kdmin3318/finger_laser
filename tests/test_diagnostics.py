@@ -41,3 +41,18 @@ def test_benchmark_separates_processing_capacity_from_camera_fps():
 def test_benchmark_rejects_empty_runs(frames, warmup):
     with pytest.raises(ValueError):
         benchmark(None, None, frames=frames, warmup=warmup)
+
+
+def test_diagnostics_separates_model_missing_landmarks_from_rejected_tip_jump():
+    from tests.test_mouse import setup_controller
+    diagnostics = TrackingDiagnostics()
+    out = SimpleNamespace(tip=(0.5, 0.5), timings={}, source="held", tracking_state="coasting")
+    for i, reason in enumerate(("missing_landmarks", "isolated_tip_jump", "isolated_tip_jump", None)):
+        out.rejection = reason
+        result = diagnostics.record(i * 0.03, 5, 3, 180, out)
+    assert result["rejections"] == {"missing_landmarks": 1, "isolated_tip_jump": 2}
+    mouse, _, now = setup_controller()
+    now[0] = 1
+    mouse.update((0, (0.5, 0.5), None))
+    debug = format_debug(result, mouse)
+    assert "state=MOVE" in debug and "input_reject=stale_sample" in debug

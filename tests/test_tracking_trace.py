@@ -17,7 +17,10 @@ def test_recorded_lock_and_click_replay_same_fixed_coordinate_without_os_input(t
     c, backend, now = setup_controller()
     mapping = dict(roi=(0, 0, 1, 1), geometry=(0, 0, 1001, 801), homography=None)
     c.map_point = lambda tip: map_mouse_point(tip, **mapping).screen
-    poses = [LEFT] * 10 + [RIGHT] * 10 + [LEFT_CLICK if mode == "left" else LEFT] * 15
+    click_pose = LEFT_CLICK if mode == "left" else LEFT
+    other_pose = LEFT if mode == "left" else LEFT_CLICK
+    poses = ([LEFT] * 10 + [RIGHT] * 10 + [click_pose] * 15
+             + [RIGHT] * 10 + [other_pose] * 15 + [RIGHT] * 10 + [click_pose] * 15 + [BENT] * 10)
     frames = [TrackingSample(i * 0.03, (0.5, 0.5) if i < 10 else (0.8, 0.8), pose)
               for i, pose in enumerate(poses)]
     for sample in frames:
@@ -29,11 +32,14 @@ def test_recorded_lock_and_click_replay_same_fixed_coordinate_without_os_input(t
     trace.close()
     result = replay(path)
     assert result["os_input"] is False
-    assert result["clicks"] == [dict(button=mode, screen=(500, 400))]
+    opposite = "right" if mode == "left" else "left"
+    assert result["clicks"] == [dict(button=button, screen=(500, 400)) for button in (mode, opposite, mode)]
     data = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert data[0]["context"]["screen_dpr"] == 2
-    assert data[-1]["mouse"]["anchor"] == [500, 400]
-    assert data[-1]["mouse"]["gesture_state"] == mode.upper() + "_CLICK"
+    assert data[0]["schema"] == 2 and data[0]["context"]["gesture_policy"] == "two_finger_lock_v1"
+    assert data[-1]["mouse"]["anchor"] is None
+    assert data[-1]["mouse"]["gesture_state"] == "UNLOCK"
+    assert all(row["mouse"]["screen"] == [500, 400] for row in data[1:])
 
 
 def test_replay_reports_corner_rejection_instead_of_moving_there(tmp_path):
