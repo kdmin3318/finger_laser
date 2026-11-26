@@ -156,3 +156,18 @@ def test_mock_overlay_uses_rendered_dot_and_interlocks(observations, monkeypatch
     assert control.click_count == (1 if interrupt is None else 0)
     if interrupt is None:
         assert f"화면 ({round(expected[0])}, {round(expected[1])})" in control.notice
+
+
+def test_gradual_open_and_thumb_merging_into_index_still_clicks(observations):
+    """실제 녹화에서: 엄지는 조금씩 벌어지고, 다 붙이면 검지와 한 덩어리가 되어 두 끝이 사라진다."""
+    det = ClassicDetector(scale=1, pinch=True)
+    opening = [det.detect(silhouette(thumb, AIM[1])) for thumb in ((122, 84), (113, 91))]
+    gesture = PinchGesture()
+    outs = [observations[AIM]] * 8 + opening + [observations[OPEN]] * 2 + [observations[p] for p in APPROACH + [AIM]]
+    clicks = []
+    for i, out in enumerate(outs):
+        f = frame(i, out)
+        click = gesture.update(f, f.time, (321, 240))
+        if click is not None:
+            clicks.append(click)
+    assert clicks == [(321, 240)]

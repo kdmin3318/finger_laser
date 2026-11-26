@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from math import dist
 
+THUMB_OUT = 2.0   # 엄지 후보는 손바닥 중심에서 이만큼(x 반경) 나와야 한다. 접힌 새끼 쪽 마디는 ~1.4
+
 
 def fingertip_pair(contour, defects, palm, fingers, image_shape):
     """손바닥보다 튀어나온 두 끝 사이에 실제 골이 있을 때만 (위쪽 검지 후보, 엄지 후보)."""
@@ -12,8 +14,9 @@ def fingertip_pair(contour, defects, palm, fingers, image_shape):
     pairs = []
     for a, b, _, _ in defects:
         tips = sorted((tuple(contour[a]), tuple(contour[b])), key=lambda p: p[1])
-        if all(1 < x < w - 2 and 1 < y < h - 2 and y < cy + 0.25 * r
-               and dist((x, y), (cx, cy)) > 1.35 * r for x, y in tips):
+        if (all(1 < x < w - 2 and 1 < y < h - 2 and y < cy + 0.25 * r
+                and dist((x, y), (cx, cy)) > 1.35 * r for x, y in tips)
+                and dist(tips[1], (cx, cy)) > THUMB_OUT * r):
             pairs.append(tuple(tips))
     return pairs[0] if len(pairs) == 1 else None  # 후보가 여럿이면 추측하지 않는다
 
@@ -71,11 +74,18 @@ class PinchGesture:
         self.previous_palm = frame.palm
 
         if frame.pair is None:
+            if self.phase == "closing" and frame.pointing_tip is not None:
+                click = self.anchor     # 다가오던 엄지가 검지에 붙어 윤곽에서 사라졌다
+                self.cancel()
+                return click
             if self.phase != "aim" or frame.pointing_tip is None or dot is None:
                 self.cancel()
                 return None
-            if self.aim_origin is None or dist(dot, self.aim_origin) > self.AIM_RADIUS:
-                self.aim_origin, self.aim_since, self.aim_count = dot, frame.time, 0
+            # 프레임마다 점이 조금씩만 움직이면 조준 중으로 본다. 거리 고정 기준은 평활 필터가
+            # 천천히 따라오는 것만으로도 끊겨, 손을 멈춰도 조준이 완료되지 않았다.
+            if self.aim_origin is None or dist(dot, self.aim_origin) > self.AIM_RADIUS / 2:
+                self.aim_since, self.aim_count = frame.time, 0
+            self.aim_origin = dot
             self.aim_count += 1
             self.aim_ready = self.aim_count >= 3 and frame.time - self.aim_since >= self.AIM_TIME
             self.pointing_tip = frame.pointing_tip
@@ -84,17 +94,17 @@ class PinchGesture:
         index, thumb = frame.pair
         gap = dist(index, thumb) / r
         # 펼칠 때는 위로 세운 검지 옆에, 더 낮고 짧은 엄지가 보여야 한다.
-        open_pose = (gap >= self.OPEN and abs(index[0] - cx) < 0.95 * r and index[1] < cy - 1.6 * r
+        open_pose = (gap >= self.OPEN and abs(index[0] - cx) < 1.6 * r and index[1] < cy - 1.6 * r
                      and abs(thumb[0] - cx) > 0.85 * r and thumb[1] > cy - 1.5 * r
                      and dist(index, (cx, cy)) > dist(thumb, (cx, cy)) + 0.2 * r)
         if self.phase == "aim":
-            if (open_pose and self.aim_ready
-                    and dot is not None and dist(dot, self.aim_origin) <= self.AIM_RADIUS
-                    and dist(index, self.pointing_tip) < 0.85 * r):
-                self.anchor, self.started = dot, frame.time
+            if not self.aim_ready or dist(index, self.pointing_tip) >= 0.85 * r:   # 화면 점은 엄지를 벌리며 흔들려 보지 않는다
+                self.cancel()
+            elif open_pose:
+                self.anchor, self.started = dot or self.aim_origin, frame.time
                 self.phase = "opening"
             else:
-                self.cancel()
+                return None         # 엄지가 벌어지는 중: 조준은 유지
         elif (frame.time - self.started > self.MAX_GESTURE or
               any(dist(a, b) > 0.85 * r for a, b in zip(self.previous_pair, frame.pair))):
             self.cancel()
