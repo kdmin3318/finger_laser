@@ -101,6 +101,7 @@ class Tracker(threading.Thread):
         self.fps = 0.0
         self.want_preview = True
         self.error = None
+        self.recorder = None     # apps.diag.Recorder (진단 녹화 중일 때만)
 
     def run(self):
         try:
@@ -123,6 +124,9 @@ class Tracker(threading.Thread):
                 frame = np.ascontiguousarray(frame[:, ::-1])  # 거울 모드
                 if classic:
                     self._handle_commands(frame)
+                    recorder = self.recorder
+                    if recorder is not None:
+                        recorder.add(seq, captured, frame, self.detector)
                 out = self.detector.detect(frame)
 
                 now = time.perf_counter()
@@ -255,6 +259,34 @@ class LaserOverlay(QWidget):
         self.color = QColor(255, 20, 20)  # 레이저 색(메뉴바 앱 설정에서 바꾼다)
         self.size = 1.0                  # 레이저 크기 배율
         self.show_dot = True             # False 면 점만 숨긴다(판서 선, 캘리브레이션 화면은 그대로)
+        self.ring = None                 # 점 둘레 표시: "ready" 조준 완료, "armed" 엄지 벌림 인식, "pen" 판서 중
+        self.toast_text, self.toast_until = "", 0.0   # 화면 아래 잠깐 뜨는 안내
+
+    # ---- 안내 문구 ----
+    def toast(self, text, seconds=2.0):
+        self.toast_text, self.toast_until = text, time.perf_counter() + seconds
+        self.update(self._toast_rect())
+
+    def _toast_rect(self):
+        w = min(self.width() - 40, 1000)
+        return QRect((self.width() - w) // 2, int(self.height() * 0.8), w, 104)   # 두 줄까지
+
+    def _paint_toast(self):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont()
+        font.setPointSize(20)
+        font.setBold(True)
+        p.setFont(font)
+        area = QRectF(self._toast_rect())
+        flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+        box = p.boundingRect(area.adjusted(24, 0, -24, 0), flags, self.toast_text).adjusted(-24, -12, 24, 12)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 185))
+        p.drawRoundedRect(box.intersected(area), 16, 16)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(area.adjusted(24, 0, -24, 0), flags, self.toast_text)
+        p.end()
 
     # ---- 판서 ----
     def _ink_image(self):
@@ -339,6 +371,9 @@ class LaserOverlay(QWidget):
         now = time.perf_counter()
         dt = min(now - self.last_t, 0.05)
         self.last_t = now
+        if self.toast_text and now >= self.toast_until:
+            self.toast_text = ""
+            self.update(self._toast_rect())
         if target is not None:
             if self.pos is None or self.alpha < 0.05:
                 self.pos = QPointF(target)  # 다시 나타날 때는 바로 그 자리에서 시작
@@ -390,6 +425,8 @@ class LaserOverlay(QWidget):
             p.drawImage(QRectF(r), ink,
                         QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr))
             p.end()
+        if self.toast_text and e.rect().intersects(self._toast_rect()):
+            self._paint_toast()
         if self.pos is None or self.alpha <= 0.01 or not self.show_dot:
             return
         p = QPainter(self)
@@ -407,6 +444,15 @@ class LaserOverlay(QWidget):
         flicker = (1.0 + random.uniform(-0.06, 0.06)) * self.size
         self._glow(p, self.pos, radius=GLOW_RADIUS * flicker, strength=0.55 * self.alpha, core=False)
         self._glow(p, self.pos, radius=11 * flicker, strength=1.0 * self.alpha, core=True)
+        if self.ring is not None:
+            # 꼬집기 진행을 눈으로 알 수 있게: 얇은 고리(조준 완료) -> 굵은 고리(엄지 벌림 인식) -> 노란 고리(판서 중)
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            ring = QColor(INK_COLOR) if self.ring == "pen" else QColor(255, 255, 255)
+            ring.setAlpha(int(235 * min(self.alpha, 1.0)))
+            p.setPen(QPen(ring, 1.5 if self.ring == "ready" else 4))
+            radius = (16 if self.ring == "pen" else 22) * self.size
+            p.drawEllipse(self.pos, radius, radius)
         p.end()
 
     def _paint_calibration(self, p, cv):
@@ -542,6 +588,11 @@ class ControlWindow(QWidget):
         else:
             locked = False
         self._swipe_step()
+        pinch = self.gesture or (self.draw.pinch if self.draw else None)
+        self.overlay.ring = ("pen" if self.draw is not None and self.draw.pen
+                             else None if pinch is None
+                             else "armed" if pinch.phase != "aim"
+                             else "ready" if pinch.aim_ready else None)
         if self.cal is not None:
             self._calibration_step(tip if visible else None, tip_time, found)
             visible = False

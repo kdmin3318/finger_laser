@@ -81,3 +81,42 @@ def test_menubar_toggles_apply_without_restart(tmp_path, monkeypatch):
         m.tracker.join(timeout=2)
         m.tray.hide()
         m.overlay.close()
+
+
+def test_diagnostic_recording_replays_identically(tmp_path):
+    """진단 녹화를 다시 돌리면 녹화 때와 같은 검출 결과가 나와야 원인을 재현할 수 있다."""
+    import cv2
+
+    from apps import diag
+    from apps.common import DEFAULT_REGION
+    from pointer.detector import ClassicDetector
+    from tests.synth import hand_mask, render
+
+    def camera_frame(i):
+        fingers = (-90,) if i < 6 else (-150, -120, -90, -60)
+        mask = hand_mask(center=(150 + 2 * i, 115), fingers=fingers)[0]
+        small = render(mask, seed=i)
+        frame = np.empty((720, 1280, 3), np.uint8)
+        frame[:] = (70, 95, 60)
+        frame[40:40 + 540, 800:800 + 480] = cv2.resize(small, (960, 540), interpolation=cv2.INTER_NEAREST)[:, 240:720]
+        return frame
+
+    det = ClassicDetector(region=DEFAULT_REGION, pinch=True)
+    for _ in range(20):
+        det.add_background(np.full((720, 1280, 3), (70, 95, 60), np.uint8))
+    recorder = diag.Recorder({"note": "테스트"})
+    live = []
+    for i in range(12):
+        frame = camera_frame(i)
+        recorder.label = i // 6
+        recorder.add(i, i / 30, frame, det)
+        out = det.detect(frame)
+        live.append((out.fingers, out.tip_px, out.palm, out.pair))
+        recorder.add_ui(i / 30, i, (100.0 + i, 200.0), 1.0, True, False, "aim")
+    assert any(fingers == 1 for fingers, *_ in live) and any(fingers >= 3 for fingers, *_ in live)
+
+    rec = diag.load(recorder.save(tmp_path / "diag.npz"))
+    assert rec["meta"]["note"] == "테스트" and list(rec["labels"]) == [0] * 6 + [1] * 6
+    rows = diag.replay(rec)
+    assert [(r["fingers"], r["tip"], r["palm"], r["pair"]) for r in rows] == live
+    assert rows[3]["dot"] == (103.0, 200.0)

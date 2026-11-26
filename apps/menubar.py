@@ -9,7 +9,9 @@
 상태 계산만 맡긴다). 실행: python -m apps.menubar
 """
 import signal
+import subprocess
 import sys
+import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, QTimer
@@ -19,7 +21,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, 
                                QWizard, QWizardPage)
 
 from apps import macos
-from apps.common import DEFAULT_REGION, POINT_ROI, ROOT, SKIN_PATH
+from apps.common import DATA, DEFAULT_REGION, POINT_ROI, ROOT, SKIN_PATH
+from apps.diag import Recorder
 from apps.overlay import LOST_TIMEOUT, ControlWindow, LaserOverlay, Tracker, load_calibration
 from apps.settings import LASER_COLORS, Settings, euro_params, pinch_thresholds
 from pointer.detector import ClassicDetector
@@ -31,6 +34,14 @@ from pointer.swipe import SwipeGesture
 APP_NAME = "Finger Laser"
 HOTKEY_TEXT = "⌃⌥P"
 CAMERA_RETRY = 3.0      # 카메라가 안 열렸을 때 다시 시도하는 간격(s)
+# 진단 녹화 순서: (시작 시각 s, 화면 안내). 마지막 항목의 시각에 녹화를 끝낸다
+DIAG_STEPS = ((0, "녹화 중 1/5 · 손을 카메라 밖에 두고 기다리세요"),
+              (2, "녹화 중 2/5 · 검지 하나만 세워 화면 여기저기를 가리키세요"),
+              (6, "녹화 중 3/5 · 검지로 가리킨 채 엄지를 벌렸다가 붙이기 (3번, 천천히)"),
+              (12, "녹화 중 4/5 · 손가락을 모두 펴고 좌우로 쓸어 넘기기 (3번)"),
+              (17, "녹화 중 5/5 · 주먹을 쥐고 유지"),
+              (20, ""))
+DIAG_COUNTDOWN = 3
 
 
 def make_detector():
@@ -72,6 +83,20 @@ class Controller(ControlWindow):
         super()._notify(text, seconds)
         self.on_notice(text, seconds)
 
+    def tick(self):
+        recorder, overlay = self.tracker.recorder, self.overlay
+        if recorder is None:
+            return super().tick()
+        # 제스처 판정은 이 틱에서 새 검출 결과를 반영하기 전의 점 위치를 쓴다. 같은 값을 남긴다
+        dot = (overlay.pos.x(), overlay.pos.y()) if overlay.pos is not None else None
+        alpha = overlay.alpha
+        frame = self.tracker.latest()[5]
+        super().tick()
+        pinch = self.draw.pinch if self.draw is not None else None
+        recorder.add_ui(time.perf_counter(), frame.seq if frame is not None else None, dot, alpha,
+                        overlay.enabled, self.draw is not None and self.draw.pen,
+                        pinch.phase if pinch is not None else "")
+
 
 class MenuBarApp(QObject):
     def __init__(self, app):
@@ -84,6 +109,7 @@ class MenuBarApp(QObject):
         self.last_retry = time.perf_counter()
         self.notice, self.notice_until = "", 0.0
         self.settings_window = self.wizard = None
+        self.diag_timers, self.diag_saved = [], None
 
         self.overlay = LaserOverlay(self._screen())
         self.overlay.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
@@ -155,12 +181,18 @@ class MenuBarApp(QObject):
             c.draw = None
         if c.draw is not None:
             c.draw.pinch.OPEN, c.draw.pinch.CLOSE = pinch_thresholds(st.pinch_sensitivity)
-        c.swipe_mode = ("mock" if self.practice else "keys") if st.swipe else "off"
+        c.swipe_mode = self._swipe_mode()
         with self.tracker.lock:
             if st.swipe and self.tracker.swipe is None:
                 self.tracker.swipe = SwipeGesture()
             elif not st.swipe:
                 self.tracker.swipe = None
+
+    def _swipe_mode(self):
+        """키를 보낼 수 없으면(연습 중, 손쉬운 사용 권한 없음) 인식만 하고 화면에 알린다."""
+        if not self.settings.swipe:
+            return "off"
+        return "mock" if self.practice or not macos.accessibility_trusted() else "keys"
 
     def set_screen(self, name):
         self.settings.screen = name
@@ -197,6 +229,7 @@ class MenuBarApp(QObject):
         self.calib_action = m.addAction("다시 캘리브레이션", self.toggle_calibration)
         m.addAction("설정...", self.show_settings)
         m.addAction("처음 설정 마법사...", self.show_wizard)
+        self.diag_action = m.addAction("진단 녹화 (제스처가 안 될 때, 20초)", self.start_diagnostics)
         m.addSeparator()
         m.addAction(f"{APP_NAME} 종료", self.quit)
         m.aboutToShow.connect(self.refresh)
@@ -247,8 +280,80 @@ class MenuBarApp(QObject):
         self._on_notice("피부색을 저장했습니다.", 4)
 
     def _on_notice(self, text, seconds=5):
+        if text.startswith("[모의 슬라이드") and not self.practice:
+            text += " · 손쉬운 사용 권한이 없어 키는 보내지 못했습니다"
         self.notice, self.notice_until = text, time.perf_counter() + seconds
+        if not self.diag_timers:                     # 진단 녹화 중에는 순서 안내를 가리지 않는다
+            self.overlay.toast(text, min(seconds, 6))    # 메뉴를 열지 않아도 화면에서 보이게
         self.refresh()
+
+    # ---- 진단 녹화 ----
+    def start_diagnostics(self):
+        """정해진 순서로 제스처를 시키며 검출기 입력을 녹화한다(apps.diag). 인식이 안 되는 원인을 찾는 용도."""
+        if self.diag_timers or self.tracker.recorder is not None:
+            return
+        if self.tracker.error or self.tracker.detector is None:
+            self._on_notice("카메라가 준비되지 않아 녹화할 수 없습니다.")
+            return
+        c = self.controller
+        if c.cal is not None:
+            c.cancel_calibration()
+        self.overlay.enabled = True
+        saved = (self.settings.laser, self.settings.swipe, self.settings.draw)
+        self.settings.laser = self.settings.swipe = self.settings.draw = True
+        self.practice = True                      # 녹화 중에는 슬라이드 키를 보내지 않는다
+        self.apply_settings()
+        geo = self.overlay.geometry()
+        recorder = Recorder(dict(settings=vars(self.settings).copy(), screen=[geo.width(), geo.height()],
+                                 roi=list(POINT_ROI), platform=sys.platform, steps=[t for _, t in DIAG_STEPS],
+                                 homography=None if c.homography is None else c.homography.tolist()))
+        self.diag_action.setEnabled(False)
+        self.overlay.toast(f"{DIAG_COUNTDOWN}초 뒤 녹화를 시작합니다 · 손을 카메라 밖으로 빼 주세요", DIAG_COUNTDOWN)
+
+        def step(index):
+            if index == 0:
+                self.tracker.recorder = recorder
+            recorder.label = index
+            if index == len(DIAG_STEPS) - 1:
+                self._finish_diagnostics(recorder, saved)
+            else:
+                seconds = DIAG_STEPS[index + 1][0] - DIAG_STEPS[index][0]
+                self.overlay.toast(DIAG_STEPS[index][1], seconds + 1)
+
+        for i, (start, _) in enumerate(DIAG_STEPS):
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda i=i: step(i))
+            timer.start((DIAG_COUNTDOWN + start) * 1000)
+            self.diag_timers.append(timer)
+
+    def _finish_diagnostics(self, recorder, saved):
+        self.tracker.recorder = None
+        self.diag_timers = []
+        self.settings.laser, self.settings.swipe, self.settings.draw = saved
+        self.practice = False
+        self.apply_settings()
+        self.overlay.toast("저장하는 중...", 30)
+        path = DATA / "diagnostics" / time.strftime("diag_%Y%m%d_%H%M%S.npz")
+
+        def save():
+            time.sleep(0.3)                        # 추적 스레드가 처리 중이던 마지막 프레임까지 기다린다
+            try:
+                self.diag_saved = recorder.save(path)
+            except Exception as err:               # 저장 실패도 화면에 알려야 한다
+                self.diag_saved = err
+
+        threading.Thread(target=save, daemon=True).start()
+
+    def _report_diagnostics(self):
+        result, self.diag_saved = self.diag_saved, None
+        self.diag_action.setEnabled(True)
+        if isinstance(result, Exception):
+            self._on_notice(f"진단 녹화 저장 실패: {result}", 10)
+            return
+        self._on_notice(f"진단 녹화 저장됨: {result.name} (Finder 에 표시했습니다)", 8)
+        if macos.IS_MAC:
+            subprocess.Popen(["open", "-R", str(result)])
 
     def status_text(self):
         t = self.tracker
@@ -260,6 +365,8 @@ class MenuBarApp(QObject):
             return f"오류: {t.error}"
         if fps < 0.5:
             return "카메라 준비 중..."
+        if t.recorder is not None or self.diag_timers:
+            return "진단 녹화 중..."
         if self.controller.cal is not None:
             return "캘리브레이션 중 (⌃⌥P 또는 메뉴에서 취소)"
         if not self.overlay.enabled:
@@ -270,6 +377,8 @@ class MenuBarApp(QObject):
         hand = "검지 인식" if found and active else ("손 인식" if found else "손 없음")
         if self.controller.draw is not None and self.controller.draw.pen:
             hand = "판서 중"
+        if self.settings.swipe and not self.practice and not macos.accessibility_trusted():
+            return f"작동 중 · {hand} · 넘기기는 손쉬운 사용 권한 필요"
         return f"작동 중 · {hand} · {fps:.0f} fps"
 
     def refresh(self):
@@ -283,6 +392,9 @@ class MenuBarApp(QObject):
         if t.error and now - self.last_retry > CAMERA_RETRY and macos.camera_status() in (3, None):
             if not t.is_alive():
                 self.restart_camera()
+        if self.diag_saved is not None:
+            self._report_diagnostics()
+        self.controller.swipe_mode = self._swipe_mode()   # 손쉬운 사용 권한이 바뀌면 바로 따라간다
         self.status_action.setText(self.status_text())
         notice = self.notice if now < self.notice_until else ""
         self.notice_action.setText(notice)
