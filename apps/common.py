@@ -1,4 +1,5 @@
 """앱 공용: 카메라 열기, 검출 결과 그리기 (입출력/시각화 전용이라 OpenCV 사용)."""
+import os
 import sys
 from pathlib import Path
 
@@ -6,7 +7,10 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-if getattr(sys, "frozen", False):
+if getattr(sys, "frozen", False) and sys.platform == "win32":
+    # 빌드한 exe 폴더는 다시 빌드하거나 옮기면 사라지므로 사용자 폴더(%APPDATA%\FingerLaser)에 저장한다
+    DATA = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "FingerLaser"
+elif getattr(sys, "frozen", False):
     # 패키징한 .app 안은 다시 빌드하면 지워지므로 사용자 폴더에 저장한다
     DATA = Path.home() / "Library" / "Application Support" / "FingerLaser"
 else:

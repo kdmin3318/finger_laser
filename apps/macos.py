@@ -1,6 +1,7 @@
 """메뉴바 앱용 macOS 기능: 권한 확인, 시스템 설정 열기, 로그인 시 자동 실행, 전역 단축키.
 
 추가 패키지(pyobjc) 없이 ctypes 로 시스템 프레임워크를 부른다. macOS 가 아니면 모두 조용히 아무것도 안 한다.
+Windows 에서는 같은 이름의 함수를 apps.winsys 가 제공한다(apps.menubar 가 골라 쓴다).
 """
 import ctypes
 import plistlib
@@ -14,6 +15,11 @@ BUNDLE_ID = "com.sjlog.fingerlaser"
 AGENT_PATH = Path.home() / "Library" / "LaunchAgents" / f"{BUNDLE_ID}.plist"
 
 CAMERA_STATUS = {0: "아직 묻지 않음", 1: "제한됨", 2: "거부됨", 3: "허용됨"}
+CAMERA_HELP = "설정 > 개인정보 보호 > 카메라"
+HOTKEY_TEXT = "⌃⌥P"
+FILE_MANAGER = "Finder"
+TRAY_NAME = "메뉴바"
+NEEDS_KEY_PERMISSION = True     # 키 입력을 보내려면 손쉬운 사용 권한이 필요하다
 SETTINGS_URL = {
     "camera": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
     "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
@@ -77,6 +83,12 @@ def accessibility_trusted(prompt=False):
 def open_settings(kind):
     if IS_MAC:
         subprocess.Popen(["open", SETTINGS_URL[kind]])
+
+
+def reveal(path):
+    """Finder 를 열고 파일을 선택해 보여 준다."""
+    if IS_MAC:
+        subprocess.Popen(["open", "-R", str(path)])
 
 
 # ---- 로그인 시 자동 실행 (LaunchAgent) ----

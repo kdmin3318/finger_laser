@@ -1,26 +1,26 @@
-"""메뉴바 앱: 창 없이 메뉴바 아이콘 하나로 손끝 레이저 포인터를 켜고 끈다.
+"""메뉴바(macOS)·트레이(Windows) 앱: 창 없이 아이콘 하나로 손끝 레이저 포인터를 켜고 끈다.
 
-- 메뉴: 상태, 레이저/슬라이드 넘기기/판서 켜기·끄기, 일시정지(⌃⌥P, 앱이 앞에 없어도 됨),
+- 메뉴: 상태, 레이저/슬라이드 넘기기/판서 켜기·끄기, 일시정지(⌃⌥P / Ctrl+Alt+P, 앱이 앞에 없어도 됨),
   배경 다시 저장, 다시 캘리브레이션, 설정, 처음 설정 마법사, 종료
 - 설정 창: 카메라 선택과 미리보기, 포인터 색·크기, 떨림 보정, 꼬집기 민감도, 발표 화면, 로그인 시 자동 실행
 - 첫 실행 마법사: 카메라·손쉬운 사용 권한 → 배경·피부색 → 9점 캘리브레이션 → 제스처 연습
 
 검출과 제스처는 apps.overlay 의 Tracker, LaserOverlay, ControlWindow 를 그대로 쓴다(ControlWindow 는 숨겨서
-상태 계산만 맡긴다). 실행: python -m apps.menubar
+상태 계산만 맡긴다). 운영체제별 기능(권한, 자동 실행, 전역 단축키)은 macOS 면 apps.macos, Windows 면
+apps.winsys 가 같은 이름으로 제공한다. 실행: python -m apps.menubar
 """
 import signal
-import subprocess
 import sys
 import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QMenu, QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
                                QWizard, QWizardPage)
 
-from apps import macos
+from apps import macos, winsys
 from apps.common import DATA, DEFAULT_REGION, POINT_ROI, ROOT, SKIN_PATH
 from apps.diag import Recorder
 from apps.overlay import LOST_TIMEOUT, ControlWindow, LaserOverlay, Tracker, load_calibration
@@ -31,8 +31,10 @@ from pointer.filters import OneEuro2D
 from pointer.segment import SkinModel
 from pointer.swipe import SwipeGesture
 
+system = winsys if sys.platform == "win32" else macos   # 운영체제별 기능
 APP_NAME = "Finger Laser"
-HOTKEY_TEXT = "⌃⌥P"
+HOTKEY_TEXT = system.HOTKEY_TEXT
+IS_WIN = sys.platform == "win32"
 CAMERA_RETRY = 3.0      # 카메라가 안 열렸을 때 다시 시도하는 간격(s)
 # 진단 녹화 순서: (시작 시각 s, 화면 안내). 마지막 항목의 시각에 녹화를 끝낸다
 DIAG_STEPS = ((0, "녹화 중 1/5 · 손을 카메라 밖에 두고 기다리세요"),
@@ -51,24 +53,32 @@ def make_detector():
     return det
 
 
-def tray_icon(paused=False):
-    """메뉴바용 흑백(template) 아이콘: 레이저 점. 일시정지면 빈 원."""
-    size = 44   # 레티나 22pt
+def tray_icon(paused=False, mask=not IS_WIN):
+    """레이저 점 아이콘. 일시정지면 빈 원.
+
+    macOS 메뉴바는 흑백(template) 아이콘을 쓴다. Windows 트레이는 작업 표시줄이 어둡거나 밝을 수 있어
+    흰 테두리 + 빨간 점으로 그린다.
+    """
+    size = 44   # 레티나 22pt, Windows 는 Qt 가 16/24/32px 로 줄인다
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(Qt.GlobalColor.black, 4))
+    ring = Qt.GlobalColor.black if mask else QColor(255, 255, 255)
+    if not mask:   # 밝은 작업 표시줄에서도 보이게 바깥에 어두운 테두리
+        p.setPen(QPen(QColor(40, 40, 40), 8))
+        p.drawEllipse(6, 6, 32, 32)
+    p.setPen(QPen(ring, 4))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawEllipse(6, 6, 32, 32)
     if not paused:
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(Qt.GlobalColor.black)
-        p.drawEllipse(15, 15, 14, 14)
+        p.setBrush(Qt.GlobalColor.black if mask else QColor(255, 20, 20))
+        p.drawEllipse(14, 14, 16, 16)
     p.end()
     pix.setDevicePixelRatio(2)
     icon = QIcon(pix)
-    icon.setIsMask(True)
+    icon.setIsMask(mask)
     return icon
 
 
@@ -114,7 +124,7 @@ class MenuBarApp(QObject):
         self.overlay = LaserOverlay(self._screen())
         self.overlay.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.overlay.show()
-        macos.float_over_fullscreen(self.overlay.winId())
+        system.float_over_fullscreen(self.overlay.winId())
         self.tracker = self._new_tracker()
         self.controller = Controller(self.tracker, self.overlay, self._on_notice)
         self.apply_settings()
@@ -125,10 +135,12 @@ class MenuBarApp(QObject):
         self.menu = QMenu()
         self._build_menu()
         self.tray.setContextMenu(self.menu)
+        if IS_WIN:   # Windows 트레이는 기본으로 우클릭에만 메뉴가 뜬다. 좌클릭에도 띄운다
+            self.tray.activated.connect(self._tray_clicked)
         self.tray.show()
 
-        self.hotkeys = macos.GlobalHotKeys()
-        self.hotkey_ok = self.hotkeys.register(macos.KEY_P, macos.CONTROL | macos.OPTION, self.toggle_pause)
+        self.hotkeys = system.GlobalHotKeys()
+        self.hotkey_ok = self.hotkeys.register(system.KEY_P, system.CONTROL | system.OPTION, self.toggle_pause)
         if not self.hotkey_ok:
             self.pause_action.setText("일시정지")
 
@@ -137,6 +149,11 @@ class MenuBarApp(QObject):
         self.timer.start(300)
         if not self.settings.onboarded:
             QTimer.singleShot(500, self.show_wizard)
+
+    def _tray_clicked(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.refresh()
+            self.menu.popup(QCursor.pos())
 
     # ---- 구성 요소 ----
     def _screen(self):
@@ -192,7 +209,7 @@ class MenuBarApp(QObject):
         """키를 보낼 수 없으면(연습 중, 손쉬운 사용 권한 없음) 인식만 하고 화면에 알린다."""
         if not self.settings.swipe:
             return "off"
-        return "mock" if self.practice or not macos.accessibility_trusted() else "keys"
+        return "mock" if self.practice or not system.accessibility_trusted() else "keys"
 
     def set_screen(self, name):
         self.settings.screen = name
@@ -245,8 +262,8 @@ class MenuBarApp(QObject):
         if getattr(self.settings, key) == on:
             return
         setattr(self.settings, key, on)
-        if key == "swipe" and on and not macos.accessibility_trusted():
-            macos.accessibility_trusted(prompt=True)
+        if key == "swipe" and on and not system.accessibility_trusted():
+            system.accessibility_trusted(prompt=True)
             self._on_notice("슬라이드 넘기기는 손쉬운 사용 권한이 필요합니다. 허용한 뒤 다시 켜 주세요.", 15)
         self.settings.save()
         self.apply_settings()
@@ -351,24 +368,23 @@ class MenuBarApp(QObject):
         if isinstance(result, Exception):
             self._on_notice(f"진단 녹화 저장 실패: {result}", 10)
             return
-        self._on_notice(f"진단 녹화 저장됨: {result.name} (Finder 에 표시했습니다)", 8)
-        if macos.IS_MAC:
-            subprocess.Popen(["open", "-R", str(result)])
+        self._on_notice(f"진단 녹화 저장됨: {result.name} ({system.FILE_MANAGER} 에 표시했습니다)", 8)
+        system.reveal(result)
 
     def status_text(self):
         t = self.tracker
         tip, tip_time, active, _, fps, _ = t.latest()
         if t.error:
-            status = macos.camera_status()
+            status = system.camera_status()
             if status in (0, 1, 2):
-                return f"카메라 권한 {macos.CAMERA_STATUS[status]}: 설정 > 개인정보 보호 > 카메라"
+                return f"카메라 권한 {system.CAMERA_STATUS[status]}: {system.CAMERA_HELP}"
             return f"오류: {t.error}"
         if fps < 0.5:
             return "카메라 준비 중..."
         if t.recorder is not None or self.diag_timers:
             return "진단 녹화 중..."
         if self.controller.cal is not None:
-            return "캘리브레이션 중 (⌃⌥P 또는 메뉴에서 취소)"
+            return f"캘리브레이션 중 ({HOTKEY_TEXT} 또는 메뉴에서 취소)"
         if not self.overlay.enabled:
             return "일시정지됨"
         if t.bg_capturing:
@@ -377,7 +393,7 @@ class MenuBarApp(QObject):
         hand = "검지 인식" if found and active else ("손 인식" if found else "손 없음")
         if self.controller.draw is not None and self.controller.draw.pen:
             hand = "판서 중"
-        if self.settings.swipe and not self.practice and not macos.accessibility_trusted():
+        if self.settings.swipe and not self.practice and not system.accessibility_trusted():
             return f"작동 중 · {hand} · 넘기기는 손쉬운 사용 권한 필요"
         return f"작동 중 · {hand} · {fps:.0f} fps"
 
@@ -389,7 +405,7 @@ class MenuBarApp(QObject):
             if not t.detector.bg.ready:
                 t.commands.append("bg")
         # 처음 실행 때 macOS 가 카메라 권한을 묻는 동안 열기에 실패한다. 허용되면 다시 연다
-        if t.error and now - self.last_retry > CAMERA_RETRY and macos.camera_status() in (3, None):
+        if t.error and now - self.last_retry > CAMERA_RETRY and system.camera_status() in (3, None):
             if not t.is_alive():
                 self.restart_camera()
         if self.diag_saved is not None:
@@ -410,6 +426,8 @@ class MenuBarApp(QObject):
         self.pause_action.setChecked(not self.overlay.enabled)
         self.calib_action.setText("캘리브레이션 취소" if self.controller.cal is not None else "다시 캘리브레이션")
         paused = not self.overlay.enabled
+        if IS_WIN and self.overlay.isVisible():   # 슬라이드쇼가 앞으로 와도 오버레이가 가려지지 않게 다시 올린다
+            system.float_over_fullscreen(self.overlay.winId())
         if paused != getattr(self, "shown_paused", False):
             self.shown_paused = paused
             self.tray.setIcon(self.icons[paused])
@@ -427,6 +445,8 @@ class MenuBarApp(QObject):
         _bring_up(self.wizard)
 
     def quit(self):
+        if hasattr(self.hotkeys, "unregister_all"):
+            self.hotkeys.unregister_all()
         self.tray.hide()
         self.controller.close()   # 추적 스레드 중지, 오버레이 닫기, 앱 종료
 
@@ -539,8 +559,8 @@ class SettingsWindow(QWidget):
                                         lambda v: self._set("pinch_sensitivity", v)))
         form.addRow("", _hint("높일수록 검지를 덜 접어도 붙인 것으로 봅니다. 오작동이 늘 수 있습니다."))
         self.autostart = QCheckBox("로그인할 때 자동으로 실행")
-        self.autostart.setChecked(macos.autostart_enabled())
-        self.autostart.toggled.connect(lambda on: macos.set_autostart(on, ROOT))
+        self.autostart.setChecked(system.autostart_enabled())
+        self.autostart.toggled.connect(lambda on: system.set_autostart(on, ROOT))
         form.addRow("", self.autostart)
         form.addRow("", _hint(f"일시정지 단축키: {HOTKEY_TEXT} (다른 앱을 보고 있어도 동작)"
                               if app.hotkey_ok else "전역 단축키를 등록하지 못했습니다. 메뉴에서 일시정지하세요."))
@@ -591,18 +611,27 @@ class StatusPage(QWizardPage):
 
 class PermissionPage(StatusPage):
     def __init__(self, app):
-        super().__init__(app, "1. 권한", "카메라는 꼭 필요하고, 손쉬운 사용은 슬라이드 넘기기(→/← 키)에만 필요합니다.")
+        super().__init__(app, "1. 권한", "카메라는 꼭 필요하고, 손쉬운 사용은 슬라이드 넘기기(→/← 키)에만 필요합니다."
+                         if system.NEEDS_KEY_PERMISSION else "카메라를 엽니다. 슬라이드 넘기기(→/← 키)는 따로 권한이 필요 없습니다.")
         lay = QVBoxLayout(self)
         self.camera = QLabel()
+        self.camera.setWordWrap(True)
         lay.addWidget(QLabel("<b>카메라</b>"))
         lay.addWidget(self.camera)
         row = QHBoxLayout()
-        row.addWidget(QPushButton("시스템 설정 열기", clicked=lambda: macos.open_settings("camera")))
+        row.addWidget(QPushButton("Windows 카메라 설정 열기" if IS_WIN else "시스템 설정 열기",
+                                  clicked=lambda: system.open_settings("camera")))
         row.addWidget(QPushButton("카메라 다시 연결", clicked=app.restart_camera))
         row.addStretch()
         lay.addLayout(row)
-        lay.addSpacing(16)
         self.access = QLabel()
+        if not system.NEEDS_KEY_PERMISSION:
+            lay.addWidget(_hint("카메라가 안 열리면 다른 앱(Zoom, Teams, 카메라 앱)이 쓰고 있지 않은지 확인하고, "
+                                f"{system.CAMERA_HELP}에서 '데스크톱 앱이 카메라에 액세스하도록 허용'을 켜 주세요. "
+                                "PowerPoint 를 관리자 권한으로 실행하면 넘기기 키가 가지 않습니다."))
+            lay.addStretch()
+            return
+        lay.addSpacing(16)
         lay.addWidget(QLabel("<b>손쉬운 사용 (선택)</b>"))
         lay.addWidget(self.access)
         row = QHBoxLayout()
@@ -616,16 +645,19 @@ class PermissionPage(StatusPage):
 
     def update_status(self):
         t = self.app.tracker
-        status = macos.camera_status()
+        status = system.camera_status()
         if t.fps > 0.5 and not t.error:
             text = f"✅ 카메라 사용 중 ({t.fps:.0f} fps)"
         elif status in (1, 2):
-            text = "❌ 카메라 권한이 거부되었습니다. 시스템 설정에서 Finger Laser 를 켜 주세요."
+            text = (f"❌ 카메라 접근이 꺼져 있습니다. {system.CAMERA_HELP}에서 켜 주세요." if IS_WIN
+                    else "❌ 카메라 권한이 거부되었습니다. 시스템 설정에서 Finger Laser 를 켜 주세요.")
         elif t.error:
             text = f"⏳ {self.app.status_text()} (허용하면 자동으로 다시 엽니다)"
         else:
             text = "⏳ 카메라 여는 중... 권한을 묻는 창이 뜨면 허용을 눌러 주세요."
         self.camera.setText(text)
+        if not system.NEEDS_KEY_PERMISSION:
+            return
         self.access.setText("✅ 허용됨" if macos.accessibility_trusted()
                             else "아직 허용 안 됨. 슬라이드 넘기기를 쓰려면 허용하세요.")
 
@@ -751,7 +783,7 @@ class SetupWizard(QWizard):
         if result == QWizard.DialogCode.Accepted:
             self.app.settings.onboarded = True
             self.app.settings.save()
-            self.app.tray.showMessage(APP_NAME, "메뉴바의 레이저 아이콘에서 켜고 끌 수 있습니다.",
+            self.app.tray.showMessage(APP_NAME, f"{system.TRAY_NAME}의 레이저 아이콘에서 켜고 끌 수 있습니다.",
                                       QSystemTrayIcon.MessageIcon.Information, 4000)
 
     def restart(self):
@@ -762,9 +794,9 @@ class SetupWizard(QWizard):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setQuitOnLastWindowClosed(False)   # 설정 창을 닫아도 메뉴바에 남는다
+    app.setQuitOnLastWindowClosed(False)   # 설정 창을 닫아도 메뉴바/트레이에 남는다
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        print("메뉴바(시스템 트레이)를 쓸 수 없습니다. python -m apps.overlay 를 쓰세요.", flush=True)
+        print(f"{system.TRAY_NAME}(시스템 트레이)를 쓸 수 없습니다. python -m apps.overlay 를 쓰세요.", flush=True)
         sys.exit(1)
     menubar = MenuBarApp(app)
     signal.signal(signal.SIGINT, lambda *_: menubar.quit())

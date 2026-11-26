@@ -51,7 +51,7 @@ def test_menubar_toggles_apply_without_restart(tmp_path, monkeypatch):
     original = Settings.load.__func__
     monkeypatch.setattr(settings.Settings, "load", classmethod(lambda cls: original(cls, path)))
     monkeypatch.setattr(settings.Settings, "save", lambda self: None)
-    monkeypatch.setattr(menubar.macos, "accessibility_trusted", lambda prompt=False: True)
+    monkeypatch.setattr(menubar.system, "accessibility_trusted", lambda prompt=False: True)
     app = menubar.QApplication.instance() or menubar.QApplication(["test", "-platform", "offscreen"])
 
     m = menubar.MenuBarApp(app)

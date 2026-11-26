@@ -48,6 +48,22 @@ bash packaging/build_mac.sh --open     # dist/FingerLaser.app 빌드 후 실행 
 - 설정과 보정 값은 개발 실행이면 `data/`, 빌드한 앱이면 `~/Library/Application Support/FingerLaser/` 에 저장된다.
 - 빌드한 앱은 서명·공증을 하지 않았다(ad-hoc 서명). 다른 Mac 에서는 처음 한 번 Finder 에서 우클릭 → 열기를 해야 한다. 다시 빌드하면 macOS 가 다른 앱으로 보고 카메라·손쉬운 사용 권한을 다시 물을 수 있다(손쉬운 사용 목록에 예전 항목이 남아 있으면 지우고 다시 추가).
 
+## 트레이 앱 (Windows)
+
+macOS 메뉴바 앱과 같은 앱을 Windows 작업 표시줄 트레이(오른쪽 아래 `^` 안)에 띄운다. 기능(레이저 포인터, 9점 캘리브레이션, 판서, 스와이프 슬라이드 넘기기, 설정 창, 첫 실행 마법사, 진단 녹화)은 같고, 다른 점만 적는다.
+
+```bash
+python -m apps.menubar                                              # 개발 중 바로 실행(위 Windows 설치 후)
+powershell -ExecutionPolicy Bypass -File packaging\build_win.ps1 -Run   # dist\FingerLaser\FingerLaser.exe 빌드 후 실행
+```
+
+- **빌드**: `packaging\build_win.bat` 을 더블클릭해도 된다. `.venv-build` 를 따로 만들고 PyInstaller 로 `dist\FingerLaser\` 폴더와 배포용 `dist\FingerLaser-win.zip` 을 만든다. 받는 사람은 zip 을 풀고 `FingerLaser.exe` 를 실행하면 된다(Python 필요 없음). 실행이 안 되고 아무것도 안 보이면 `-Console` 을 붙여 다시 빌드하면 오류가 콘솔에 보인다.
+- **메뉴**: 트레이 아이콘을 좌클릭 또는 우클릭. 일시정지 단축키는 `Ctrl+Alt+P`(다른 앱을 보고 있어도 동작).
+- **권한**: 손쉬운 사용 같은 권한이 필요 없다. 카메라가 안 열리면 **설정 → 개인 정보 및 보안 → 카메라**에서 "데스크톱 앱이 카메라에 액세스하도록 허용"을 켜고, Zoom/Teams 등이 카메라를 쓰고 있지 않은지 확인한다.
+- **슬라이드 넘기기**: →/← 키는 지금 포커스를 가진 창으로 간다. 슬라이드쇼 창을 한 번 클릭해 둔다. PowerPoint 를 관리자 권한으로 실행하면 키가 가지 않는다.
+- 서명하지 않은 exe 라 처음 실행할 때 SmartScreen 이 "Windows의 PC 보호" 를 띄울 수 있다 → **추가 정보 → 실행**.
+- 설정과 보정 값은 개발 실행이면 `data\`, 빌드한 exe 면 `%APPDATA%\FingerLaser\` 에 저장된다. 로그인 시 자동 실행은 `HKCU\...\CurrentVersion\Run` 에 등록한다.
+
 ## MediaPipe 비교용 모델 (선택)
 
 MediaPipe 비교용 손 추적 모델(약 7.8MB)은 따로 받아 `models/` 에 둔다. classic 레이저와 꼬집기에는 필요 없다.

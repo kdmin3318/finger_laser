@@ -1,4 +1,5 @@
 # PyInstaller 설정: macOS 메뉴바 앱(FingerLaser.app). 빌드는 packaging/build_mac.sh 로 한다.
+# Windows 트레이 앱은 packaging/FingerLaser-win.spec + build_win.ps1.
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
