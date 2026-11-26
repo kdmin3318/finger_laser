@@ -4,7 +4,7 @@ import time
 import numpy as np
 import pytest
 
-from apps.settings import Settings, euro_params, pinch_thresholds
+from apps.settings import Settings, euro_params, pinch_close_ratio
 from pointer.pinch import PinchGesture
 
 
@@ -23,12 +23,11 @@ def test_settings_roundtrip_and_bad_values(tmp_path):
 
 def test_default_levels_keep_existing_tuning():
     assert euro_params(5) == pytest.approx((1.0, 0.007))
-    assert pinch_thresholds(5) == pytest.approx((PinchGesture.OPEN, PinchGesture.CLOSE))
+    assert pinch_close_ratio(5) == pytest.approx(PinchGesture.CLOSE)
     cutoffs = [euro_params(s)[0] for s in range(1, 11)]
     assert cutoffs == sorted(cutoffs, reverse=True)       # 보정을 높일수록 차단 주파수가 낮다
-    for s in range(1, 11):
-        open_, close = pinch_thresholds(s)
-        assert close < open_
+    ratios = [pinch_close_ratio(s) for s in range(1, 11)]
+    assert ratios == sorted(ratios) and 0.7 < ratios[0] and ratios[-1] < PinchGesture.HOLD
 
 
 class FakeCamera:
@@ -111,12 +110,12 @@ def test_diagnostic_recording_replays_identically(tmp_path):
         recorder.label = i // 6
         recorder.add(i, i / 30, frame, det)
         out = det.detect(frame)
-        live.append((out.fingers, out.tip_px, out.palm, out.pair))
+        live.append((out.fingers, out.tip_px, out.palm, out.open_hand))
         recorder.add_ui(i / 30, i, (100.0 + i, 200.0), 1.0, True, False, "aim")
     assert any(fingers == 1 for fingers, *_ in live) and any(fingers >= 3 for fingers, *_ in live)
 
     rec = diag.load(recorder.save(tmp_path / "diag.npz"))
     assert rec["meta"]["note"] == "테스트" and list(rec["labels"]) == [0] * 6 + [1] * 6
     rows = diag.replay(rec)
-    assert [(r["fingers"], r["tip"], r["palm"], r["pair"]) for r in rows] == live
+    assert [(r["fingers"], r["tip"], r["palm"], r["open"]) for r in rows] == live
     assert rows[3]["dot"] == (103.0, 200.0)

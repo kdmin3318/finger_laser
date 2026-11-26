@@ -13,6 +13,7 @@ from math import dist
 import numpy as np
 
 from pointer import color
+from pointer.calib import apply_homography
 from pointer.detector import ClassicDetector
 from pointer.draw import DrawGesture
 from pointer.pinch import PinchFrame
@@ -95,10 +96,28 @@ def make_detector(rec, **overrides):
     return det
 
 
+def screen_point(rec, tip_px):
+    """처리 해상도의 손끝 -> 화면 좌표(녹화 때의 캘리브레이션, 없으면 ROI 선형 대응). 평활은 하지 않는다."""
+    meta, g = rec["meta"], rec["meta"]["geometry"]
+    tip = ((g["px0"] + (tip_px[0] + 0.5) * g["scale"]) / g["fw"], (g["py0"] + (tip_px[1] + 0.5) * g["scale"]) / g["fh"])
+    width, height = meta.get("screen", (1, 1))
+    if meta.get("homography"):
+        x, y = apply_homography(np.array(meta["homography"], float), tip)
+    else:
+        x0, y0, x1, y1 = meta.get("roi", (0, 0, 1, 1))
+        x, y = (tip[0] - x0) / (x1 - x0) * width, (tip[1] - y0) / (y1 - y0) * height
+    return (float(min(max(x, 0.0), width)), float(min(max(y, 0.0), height)))
+
+
 def replay(rec, detector=None, swipe=None, draw=None):
-    """녹화를 다시 돌려 프레임마다 dict 를 낸다. 제스처 판정에는 녹화 때 화면에 있던 점 위치를 쓴다."""
+    """녹화를 다시 돌려 프레임마다 dict 를 낸다.
+
+    제스처 판정에 넣는 점은 녹화 때 화면에 있던 위치를 쓰고, 그때 점이 꺼져 있었으면(판정 로직이 달라져
+    지금은 켜졌을 프레임) 직전 프레임의 손끝을 화면 좌표로 옮겨 대신 쓴다.
+    """
     det = detector or make_detector(rec)
     swipe, draw = swipe or SwipeGesture(), draw or DrawGesture()
+    shown = None                        # 직전 프레임까지 반영해 화면에 그려져 있을 점
     ui = rec["ui"]
     dots = {}
     for row in ui:                      # 프레임마다 그 프레임을 처음 처리한 UI 틱의 점
@@ -110,13 +129,17 @@ def replay(rec, detector=None, swipe=None, draw=None):
         out = det.detect(frame)
         seq = int(seq)
         pf = PinchFrame(seq, float(t), out.palm, out.tip_px if out.active else None, out.pair,
-                        out.fingers, out.tip_px)
+                        out.fingers, out.tip_px, out.open_hand)
         width = out.raw_mask.shape[1] if out.raw_mask is not None else 0
-        swiped = swipe.update(SwipeFrame(seq, float(t), out.palm, out.fingers, width))
-        event = draw.update(pf, float(t), dots.get(seq), True)
-        gap = dist(*out.pair) / out.palm[2] if out.pair is not None and out.palm else None
+        swiped = swipe.update(SwipeFrame(seq, float(t), out.palm, out.fingers, width, out.open_hand))
+        dot = dots.get(seq, shown)
+        event = draw.update(pf, float(t), dot, True)
+        if draw.anchor is None:         # 점을 고정한 동안에는 손끝을 따라가지 않는다
+            visible = out.tip_px is not None and (out.active or draw.pinch.tracking or draw.pen)
+            shown = screen_point(rec, out.tip_px) if visible else None
+        reach = dist(out.tip_px, out.palm[:2]) / out.palm[2] if out.palm and out.tip_px else None
         rows.append(dict(seq=seq, t=float(t), label=int(label), fingers=out.fingers, palm=out.palm,
-                         tip=out.tip_px, active=out.active, pair=out.pair, gap=gap, dot=dots.get(seq),
+                         tip=out.tip_px, active=out.active, open=out.open_hand, reach=reach, dot=dot,
                          phase=draw.pinch.phase, pen=draw.pen, swipe=swiped, event=event, out=out))
     return rows
 
@@ -130,10 +153,11 @@ def main():
     t0 = rec["times"][0]
     for r in replay(rec):
         palm = "-" if r["palm"] is None else f"({r['palm'][0]:.0f},{r['palm'][1]:.0f}) r={r['palm'][2]:.1f}"
-        gap = "-" if r["gap"] is None else f"{r['gap']:.2f}"
-        extra = " ".join(str(v) for v in (r["swipe"], r["event"]) if v)
-        print(f"{r['seq']:5d} {r['t'] - t0:6.2f}s L{r['label']} 손가락 {r['fingers']} 손바닥 {palm:22s} "
-              f"간격 {gap:5s} {r['phase']:8s}{' 펜' if r['pen'] else ''} {extra}")
+        reach = "-" if r["reach"] is None else f"{r['reach']:.2f}"
+        event = r["event"][0] if r["event"] else ""
+        extra = " ".join(str(v) for v in (r["swipe"], event) if v)
+        print(f"{r['seq']:5d} {r['t'] - t0:6.2f}s L{r['label']} 손가락 {r['fingers']}{' 편손' if r['open'] else '     '} "
+              f"손바닥 {palm:22s} 손끝거리 {reach:5s} {r['phase']:8s}{' 펜' if r['pen'] else '   '} {extra}")
 
 
 if __name__ == "__main__":

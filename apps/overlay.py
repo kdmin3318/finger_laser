@@ -138,10 +138,11 @@ class Tracker(threading.Thread):
                     if classic and self.detector.pinch:
                         self.pinch_frame = PinchFrame(seq, captured, out.palm,
                                                       out.tip_px if out.active else None, out.pair,
-                                                      out.fingers, out.tip_px)
+                                                      out.fingers, out.tip_px, out.open_hand)
                     if classic and self.swipe is not None:
                         width = out.raw_mask.shape[1] if out.raw_mask is not None else 0
-                        swipe = self.swipe.update(SwipeFrame(seq, captured, out.palm, out.fingers, width))
+                        swipe = self.swipe.update(SwipeFrame(seq, captured, out.palm, out.fingers, width,
+                                                             out.open_hand))
                         if swipe is not None:
                             self.swipe_events.append((swipe, captured))
                     if out.tip is not None:
@@ -589,6 +590,8 @@ class ControlWindow(QWidget):
             locked = False
         self._swipe_step()
         pinch = self.gesture or (self.draw.pinch if self.draw else None)
+        if found and pinch is not None and pinch.tracking:
+            visible = True   # 엄지를 벌린 채 조준하는 중: 손가락이 2개여도 점이 검지 끝을 따라간다
         self.overlay.ring = ("pen" if self.draw is not None and self.draw.pen
                              else None if pinch is None
                              else "armed" if pinch.phase != "aim"

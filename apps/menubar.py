@@ -24,7 +24,7 @@ from apps import macos
 from apps.common import DATA, DEFAULT_REGION, POINT_ROI, ROOT, SKIN_PATH
 from apps.diag import Recorder
 from apps.overlay import LOST_TIMEOUT, ControlWindow, LaserOverlay, Tracker, load_calibration
-from apps.settings import LASER_COLORS, Settings, euro_params, pinch_thresholds
+from apps.settings import LASER_COLORS, Settings, euro_params, pinch_close_ratio
 from pointer.detector import ClassicDetector
 from pointer.draw import DrawGesture
 from pointer.filters import OneEuro2D
@@ -37,7 +37,7 @@ CAMERA_RETRY = 3.0      # 카메라가 안 열렸을 때 다시 시도하는 간
 # 진단 녹화 순서: (시작 시각 s, 화면 안내). 마지막 항목의 시각에 녹화를 끝낸다
 DIAG_STEPS = ((0, "녹화 중 1/5 · 손을 카메라 밖에 두고 기다리세요"),
               (2, "녹화 중 2/5 · 검지 하나만 세워 화면 여기저기를 가리키세요"),
-              (6, "녹화 중 3/5 · 검지로 가리킨 채 엄지를 벌렸다가 붙이기 (3번, 천천히)"),
+              (6, "녹화 중 3/5 · 검지를 세운 채 엄지를 벌리고, 검지를 접어 엄지에 붙이기 (3번, 천천히)"),
               (12, "녹화 중 4/5 · 손가락을 모두 펴고 좌우로 쓸어 넘기기 (3번)"),
               (17, "녹화 중 5/5 · 주먹을 쥐고 유지"),
               (20, ""))
@@ -180,7 +180,7 @@ class MenuBarApp(QObject):
             c._cancel_pinch()
             c.draw = None
         if c.draw is not None:
-            c.draw.pinch.OPEN, c.draw.pinch.CLOSE = pinch_thresholds(st.pinch_sensitivity)
+            c.draw.pinch.CLOSE = pinch_close_ratio(st.pinch_sensitivity)
         c.swipe_mode = self._swipe_mode()
         with self.tracker.lock:
             if st.swipe and self.tracker.swipe is None:
@@ -537,7 +537,7 @@ class SettingsWindow(QWidget):
         form.addRow("", _hint("높일수록 점이 덜 떨리지만 조금 늦게 따라옵니다."))
         form.addRow("꼬집기 민감도", _slider(1, 10, st.pinch_sensitivity,
                                         lambda v: self._set("pinch_sensitivity", v)))
-        form.addRow("", _hint("높일수록 엄지를 덜 벌리고 덜 붙여도 판서가 시작됩니다. 오작동이 늘 수 있습니다."))
+        form.addRow("", _hint("높일수록 검지를 덜 접어도 붙인 것으로 봅니다. 오작동이 늘 수 있습니다."))
         self.autostart = QCheckBox("로그인할 때 자동으로 실행")
         self.autostart.setChecked(macos.autostart_enabled())
         self.autostart.toggled.connect(lambda on: macos.set_autostart(on, ROOT))
@@ -723,8 +723,8 @@ class PracticePage(StatusPage):
         mark = lambda ok: "✅" if ok else "⬜"
         self.status.setText(
             f"{mark(self.saw_laser)} 검지 하나만 세우면 레이저가 켜집니다<br>"
-            f"{mark(swipes > 0)} 손가락을 모두 펴고 0.5초 안에 좌우로 쓸기 → 슬라이드 넘기기 ({swipes}회)<br>"
-            f"{mark(strokes > 0)} 점이 멈추면 엄지를 벌렸다 붙이고, 붙인 채로 움직여 그리기 ({strokes}획)<br>"
+            f"{mark(swipes > 0)} 손을 펴고(손가락을 붙여도 됨) 0.5초 안에 좌우로 쓸기 → 슬라이드 넘기기 ({swipes}회)<br>"
+            f"{mark(strokes > 0)} 엄지를 옆으로 벌린 뒤(굵은 고리) 검지를 접어 엄지에 붙이고, 붙인 채로 움직여 그리기 ({strokes}획)<br>"
             f"{mark(erased)} 주먹을 0.6초 쥐면 판서를 모두 지웁니다")
 
 

@@ -14,6 +14,7 @@ class SwipeFrame:
     palm: tuple | None        # (cx, cy, r) 처리 해상도 좌표
     fingers: int
     width: int                # 처리 해상도의 탐색 영역 폭(px). 거리를 이 폭의 비율로 잰다
+    open: bool | None = None  # 손을 편 상태(검출기의 open_hand). None 이면 손가락 수로 판단
 
 
 class SwipeGesture:
@@ -59,7 +60,8 @@ class SwipeGesture:
             _, px, py, _, _ = self.history[-1]
             if abs(x - px) > self.MAX_STEP or abs(y - py) > self.MAX_STEP:
                 self.reset()
-        self.history.append((frame.time, x, y, r / w, frame.fingers >= self.OPEN_FINGERS))
+        opened = frame.fingers >= self.OPEN_FINGERS if frame.open is None else frame.open
+        self.history.append((frame.time, x, y, r / w, opened))
         while self.history and frame.time - self.history[0][0] > self.WINDOW:
             self.history.popleft()
         if frame.time < self.cooldown_until:

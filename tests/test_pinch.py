@@ -1,4 +1,4 @@
-"""꼬집기 프로토타입 행동 테스트. 카메라, OS 입력 없이 실행한다."""
+"""꼬집기 행동 테스트. 카메라, OS 입력 없이 실행한다. 손 모양은 실제 녹화에서 잰 수치(tests/hands.py)를 쓴다."""
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -8,7 +8,8 @@ import pytest
 
 from apps.win_click import absolute_position
 from pointer.detector import ClassicDetector
-from pointer.pinch import PinchFrame, PinchGesture
+from pointer.pinch import PinchGesture
+from tests.hands import pinch_frame
 from tests.synth import hand_mask, render
 
 
@@ -22,62 +23,47 @@ def silhouette(thumb, index):
 
 
 AIM = (None, (155, 35))
-OPEN = ((105, 96), (155, 35))
-APPROACH = [((105, 90), (147, 39)), ((111, 80), (143, 46)), ((114, 77), (137, 48)),
-            ((117, 72), (134, 51))]
-CLOSED = ((119, 70), (132, 56))
+CLICK = ["point"] * 8 + ["open"] * 6 + ["bend", "half"] + ["pinched"] * 10
 
 
-@pytest.fixture(scope="module")
-def observations():
-    det = ClassicDetector(scale=1, pinch=True)
-    return {pose: det.detect(silhouette(*pose))
-            for pose in (AIM, OPEN, *APPROACH, CLOSED, (None, None))}
-
-
-def frame(seq, out):
-    return PinchFrame(seq, seq / 30, out.palm, out.tip_px if out.active else None, out.pair)
-
-
-def test_classic_click_at_locked_dot_once_then_reaim(observations):
-    """실제 합성 BGR -> 피부/윤곽 -> 두 끝의 접근. 1손가락 gate는 중간에 꺼져도 된다."""
+def test_click_at_locked_dot_once_then_reopen():
+    """엄지를 벌린 채 조준 -> 검지를 접어 붙임. 접기 시작한 뒤의 손 위치는 클릭 좌표가 아니다."""
     gesture = PinchGesture()
-    assert observations[AIM].active and not observations[OPEN].active
     seq, clicks = 0, []
     for anchor in ((321, 240), (43, 82)):
-        poses = [AIM] * 8 + [OPEN] * 2 + APPROACH + [CLOSED] * 10
-        for i, pose in enumerate(poses):
+        for i, pose in enumerate(CLICK):
             seq += 1
-            f = frame(seq, observations[pose])
-            # 꼬집기 시작 뒤의 손 위치를 클릭 좌표로 쓰지 않아야 한다.
-            dot = anchor if i <= 8 else (777, 555)
+            f = pinch_frame(seq, pose)
+            dot = anchor if i <= 14 else (777, 555)
             for _ in range(3):  # 90Hz 렌더, 30Hz 카메라
                 click = gesture.update(f, f.time, dot)
                 if click is not None:
                     clicks.append(click)
+            assert gesture.tracking == (pose == "open")     # 벌린 동안에만 점이 손끝을 따라간다
+            assert (gesture.anchor == anchor) == (pose in ("bend", "half"))
         assert clicks[-1] == anchor
     assert clicks == [(321, 240), (43, 82)]
 
 
 @pytest.mark.parametrize("interruption", [
-    "fist", "lost", "stale", "skipped", "disabled", "hand-jump", "unstable-aim", "no-approach",
+    "lost", "stale", "skipped", "disabled", "hand-jump", "open-hand", "thumb-folded", "one-frame-open", "no-dot",
 ])
-def test_incomplete_or_interrupted_sequence_never_clicks(observations, interruption):
+def test_incomplete_or_interrupted_sequence_never_clicks(interruption):
     gesture = PinchGesture()
-    poses = [AIM] * 8 + [OPEN] * 2 + APPROACH + [CLOSED] * 6
-    if interruption == "no-approach":
-        poses[10:14] = [CLOSED] * 4
+    poses = list(CLICK)
+    if interruption == "thumb-folded":       # 엄지만 다시 접음: 검지는 그대로 서 있다
+        poses[14:16] = ["point"] * 5
+    elif interruption == "one-frame-open":   # 손가락 수가 한 프레임만 2로 튄 것
+        poses[8:14] = ["open"]
     for i, pose in enumerate(poses):
-        seq = i + int(interruption == "skipped" and i >= 13)
-        f = frame(seq, observations[pose])
+        seq = i + int(interruption == "skipped" and i >= 15)
+        f = pinch_frame(seq, pose)
         now, enabled, dot = f.time, True, (421, 177)
-        if interruption == "unstable-aim" and pose == AIM:
-            dot = (20 * i, 177)
-        if i == 13:
-            if interruption == "fist":
-                f = frame(seq, observations[None, None])
-            elif interruption == "lost":
-                f = PinchFrame(seq, f.time, None, None, None)
+        if interruption == "no-dot":         # 레이저가 꺼져 있어 고정할 점이 없다
+            dot = None
+        if i == 15:
+            if interruption == "lost":
+                f = pinch_frame(seq, None)
             elif interruption == "stale":
                 # UI 정지 후 다시 읽은 같은 샘플. 한 번 처리된 데이터여도 상태가 취소되어야 한다.
                 assert gesture.update(f, now, dot) is None
@@ -86,6 +72,8 @@ def test_incomplete_or_interrupted_sequence_never_clicks(observations, interrupt
                 enabled = False
             elif interruption == "hand-jump":
                 f = replace(f, palm=(f.palm[0] + 80, *f.palm[1:]))
+            elif interruption == "open-hand":
+                f = pinch_frame(seq, "hand")
         assert gesture.update(f, now, dot, enabled) is None
 
 
@@ -113,7 +101,7 @@ def test_overlay_saves_first_skin_sample(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("interrupt", [None, "laser-off", "calibrating"])
-def test_mock_overlay_uses_rendered_dot_and_interlocks(observations, monkeypatch, interrupt):
+def test_mock_overlay_uses_rendered_dot_and_interlocks(monkeypatch, interrupt):
     pytest.importorskip("PySide6.QtWidgets")
     from apps import overlay, win_click
 
@@ -128,31 +116,46 @@ def test_mock_overlay_uses_rendered_dot_and_interlocks(observations, monkeypatch
     laser = overlay.LaserOverlay(app.primaryScreen())
     control = overlay.ControlWindow(tracker, laser, roi, pinch_mode="mock")
     control.timer.stop()
-    poses = [AIM] * 14 + [OPEN] * 2 + APPROACH + [CLOSED] * 6
+    poses = ["point"] * 14 + ["open"] * 8 + ["bend", "half"] + ["pinched"] * 6
+    closing = poses.index("bend")
     for i, pose in enumerate(poses):
         now = i / 30
-        out = observations[pose]
-        tracker.tip, tracker.tip_time, tracker.active = out.tip, now, out.active
-        tracker.pinch_frame = frame(i, out)
-        if i == 13:
-            tracker.tip = (out.tip[0] + 0.007, out.tip[1])  # 마지막 조준: 필터 목표와 실제 점이 미세하게 다름
-        if i == 14:
+        # 벌린 채 손을 옮기면 점이 따라오고, 접기 시작한 뒤의 손끝 이동은 무시되어야 한다
+        tip = (0.4, 0.3) if i < 16 else (0.6, 0.5) if i < closing else (0.2, 0.8)
+        tracker.tip, tracker.tip_time, tracker.active = tip, now, pose == "point"
+        tracker.pinch_frame = pinch_frame(i, pose, time=now)
+        if i == 15:
+            aimed = (laser.pos.x(), laser.pos.y())
+        if i == closing:
             expected = (laser.pos.x(), laser.pos.y())
-            assert expected != (control.target.x(), control.target.y())
-        if i == 20 and interrupt == "laser-off":
+            assert abs(expected[0] - aimed[0]) > 0.1 * laser.width()   # 손가락이 2개여도 점은 따라왔다
+        if i == closing and interrupt == "laser-off":
             laser.enabled = False
-        if i == 20 and interrupt == "calibrating":
+        if i == closing and interrupt == "calibrating":
             control.start_calibration()
         for _ in range(2):
             control.tick()
             now += 1 / 60
-        if 14 <= i < 20:
-            assert not out.active and control.gesture.anchor == expected
-            assert (laser.pos.x(), laser.pos.y()) == expected
-        if i == 20:  # 해제해도 진행중이던 꼬집기는 소생하지 않는다
+        if 14 <= i < closing:
+            assert laser.ring == "armed" and control.gesture.anchor is None
+        if i == closing and interrupt is None:
+            assert control.gesture.anchor == expected and (laser.pos.x(), laser.pos.y()) == expected
+        if i == closing:  # 해제해도 진행중이던 꼬집기는 소생하지 않는다
             laser.enabled = True
             if control.cal is not None:
                 control.cancel_calibration()
     assert control.click_count == (1 if interrupt is None else 0)
     if interrupt is None:
         assert f"화면 ({round(expected[0])}, {round(expected[1])})" in control.notice
+
+
+def test_half_bent_hand_releases_the_dot_after_a_while():
+    """접다 만 자세로 멈춰 있으면 점을 계속 붙잡아 두지 않는다."""
+    gesture = PinchGesture()
+    poses = ["point"] * 4 + ["open"] * 4 + ["bend"] * 25
+    for i, pose in enumerate(poses):
+        f = pinch_frame(i, pose)
+        assert gesture.update(f, f.time, (10, 10)) is None
+        if i == 10:
+            assert gesture.anchor == (10, 10)
+    assert gesture.anchor is None

@@ -1,15 +1,13 @@
-"""스와이프 넘기기와 판서 행동 테스트. 카메라, OS 입력 없이 합성 손 영상으로 실행한다."""
-from dataclasses import replace
+"""스와이프 넘기기와 판서 행동 테스트. 카메라, OS 입력 없이 실행한다. 판서의 손 모양은 tests/hands.py."""
 from types import SimpleNamespace
 
 import pytest
 
 from pointer.detector import ClassicDetector
 from pointer.draw import DrawGesture
-from pointer.pinch import PinchFrame
 from pointer.swipe import SwipeFrame, SwipeGesture
+from tests.hands import pinch_frame
 from tests.synth import hand_mask, render
-from tests.test_pinch import AIM, APPROACH, CLOSED, OPEN, silhouette
 
 OPEN_HAND = (-130, -105, -90, -75, -50)
 POINT = (-90,)
@@ -85,19 +83,6 @@ def test_lost_hand_breaks_swipe(hands):
 
 
 # ---- 판서 ----
-@pytest.fixture(scope="module")
-def poses():
-    det = ClassicDetector(scale=1, pinch=True)
-    return {pose: det.detect(silhouette(*pose)) for pose in (AIM, OPEN, *APPROACH, CLOSED, (None, None))}
-
-
-def pframe(seq, out, palm_shift=0):
-    palm = None if out is None else (out.palm[0] + palm_shift, *out.palm[1:])
-    if out is None:
-        return PinchFrame(seq, seq / 30, None, None, None)
-    return PinchFrame(seq, seq / 30, palm, out.tip_px if out.active else None, out.pair, out.fingers, out.tip_px)
-
-
 def feed(gesture, frames, dot=(400, 300)):
     events = []
     for f in frames:
@@ -108,68 +93,83 @@ def feed(gesture, frames, dot=(400, 300)):
     return events
 
 
-PEN_DOWN = [AIM] * 8 + [OPEN] * 2 + APPROACH + [CLOSED] * 3
-FIST = (None, None)
+PEN_DOWN = ["point"] * 8 + ["open"] * 4 + ["bend", "half"] + ["pinched"] * 2
 
 
-def test_pinch_draws_until_thumb_opens(poses):
+def test_pinch_draws_until_thumb_opens():
     g = DrawGesture()
     seq = iter(range(1000))
-    events = feed(g, [pframe(next(seq), poses[p]) for p in PEN_DOWN])
+    events = feed(g, [pinch_frame(next(seq), p) for p in PEN_DOWN])
     assert events == [("down", (400, 300))] and g.pen
-    # 꼬집은 채로 손을 움직여도(손바닥 이동) 펜은 붙어 있다
-    events = feed(g, [pframe(next(seq), poses[CLOSED], palm_shift=3 * i) for i in range(1, 6)])
+    # 꼬집은 채로 손을 움직여도 펜은 붙어 있다
+    events = feed(g, [pinch_frame(next(seq), "pinched", shift=(3 * i, -i)) for i in range(1, 6)])
     assert events == [] and g.pen
-    events = feed(g, [pframe(next(seq), poses[OPEN], palm_shift=15)] * 1)
+    events = feed(g, [pinch_frame(next(seq), "open", shift=(15, -5))])
     assert events == [] and g.pen            # 한 프레임만 벌어진 것은 잡음일 수 있다
-    events = feed(g, [pframe(next(seq), poses[OPEN], palm_shift=15)])
+    events = feed(g, [pinch_frame(next(seq), "open", shift=(15, -5))])
     assert events == [("up",)] and not g.pen
-    # 다음 선도 새로 조준해야 시작된다
-    assert feed(g, [pframe(next(seq), poses[p]) for p in [CLOSED] * 10]) == []
+    # 벌린 채로 있다가 다시 붙이면 다음 선이 시작된다(다시 가리키는 자세로 돌아갈 필요 없음)
+    events = feed(g, [pinch_frame(next(seq), p, shift=(15, -5)) for p in ["open"] * 3 + ["bend", "half", "pinched"]])
+    assert events == [("down", (400, 300))] and g.pen
+
+
+def test_pen_lifts_when_index_straightens():
+    """엄지를 벌리지 않고 검지만 다시 펴도 꼬집기를 푼 것이다."""
+    g = DrawGesture()
+    feed(g, [pinch_frame(i, p) for i, p in enumerate(PEN_DOWN)])
+    n = len(PEN_DOWN)
+    assert feed(g, [pinch_frame(n, "point"), pinch_frame(n + 1, "point")]) == [("up",)]
+    # 그 뒤 꼬집은 자세만 다시 보여서는 선이 시작되지 않는다(엄지를 벌려야 한다)
+    assert feed(g, [pinch_frame(n + 2 + i, "pinched") for i in range(10)]) == []
 
 
 @pytest.mark.parametrize("interruption", ["lost", "open-hand", "stale", "disabled", "skipped"])
-def test_pen_lifts_on_interruptions(poses, interruption):
+def test_pen_lifts_on_interruptions(interruption):
     g = DrawGesture()
-    feed(g, [pframe(i, poses[p]) for i, p in enumerate(PEN_DOWN)])
+    feed(g, [pinch_frame(i, p) for i, p in enumerate(PEN_DOWN)])
     assert g.pen
     n = len(PEN_DOWN)
     if interruption == "lost":
-        frames = [pframe(n + i, None) for i in range(4)]
+        frames = [pinch_frame(n + i, None) for i in range(4)]
         assert feed(g, frames[:3]) == [] and g.pen   # 짧은 유실은 버틴다
         assert feed(g, frames[3:]) == [("up",)]
         return
-    f = pframe(n, poses[CLOSED])
+    f = pinch_frame(n, "pinched")
     now, enabled = f.time, True
     if interruption == "open-hand":
-        f = PinchFrame(n, f.time, f.palm, None, None, 4, f.tip)
+        f = pinch_frame(n, "hand")
     elif interruption == "stale":
         now += 0.3
     elif interruption == "disabled":
         enabled = False
     elif interruption == "skipped":
-        f = pframe(n + 2, poses[CLOSED])
+        f = pinch_frame(n + 2, "pinched")
         now = f.time
     assert g.update(f, now, (0, 0), enabled) == ("up",) and not g.pen
 
 
-def test_fist_hold_erases_once_per_fist(poses):
+def test_fist_hold_erases_once_per_fist():
     g = DrawGesture()
-    fist = [pframe(i, poses[FIST]) for i in range(40)]
+    fist = [pinch_frame(i, "fist") for i in range(40)]
     events = feed(g, fist[:17])                  # 0.53s: 아직
     assert events == []
     events = feed(g, fist[17:40])                # 계속 쥐고 있어도 한 번만
     assert events == [("erase",)]
-    open_ = pframe(40, poses[OPEN])
-    feed(g, [open_])
-    events = feed(g, [pframe(41 + i, poses[FIST]) for i in range(20)])
+    feed(g, [pinch_frame(40, "open")])
+    events = feed(g, [pinch_frame(41 + i, "fist") for i in range(20)])
     assert events == [("erase",)]
 
 
-def test_pinched_hand_is_not_a_fist(poses):
+def test_pinched_hand_is_not_a_fist():
     """선을 긋다 손을 놓쳐도, 꼬집은 손이 다시 보일 때 판서가 지워지지 않는다."""
     g = DrawGesture()
-    assert feed(g, [pframe(i, poses[CLOSED]) for i in range(40)]) == []
+    assert feed(g, [pinch_frame(i, "pinched") for i in range(40)]) == []
+    # 꼬집은 손이 주먹처럼 뭉개져 보여도, 펜을 뗀 뒤 한 번 풀기 전에는 지우지 않는다
+    g = DrawGesture()
+    feed(g, [pinch_frame(i, p) for i, p in enumerate(PEN_DOWN)])
+    n = len(PEN_DOWN)
+    assert feed(g, [pinch_frame(n + i, None) for i in range(4)]) == [("up",)]
+    assert feed(g, [pinch_frame(n + 4 + i, "fist") for i in range(40)]) == []
 
 
 # ---- 앱 연동(화면 없이) ----
@@ -188,7 +188,7 @@ def app_env(monkeypatch):
     return overlay, app, clock, pressed
 
 
-def test_overlay_draws_stroke_from_aim_point_then_erases_and_undoes(app_env, poses):
+def test_overlay_draws_stroke_from_aim_point_then_erases_and_undoes(app_env):
     overlay, app, clock, _ = app_env
     roi = (0, 0, 1, 1)
     tracker = overlay.Tracker(roi, None)
@@ -197,37 +197,38 @@ def test_overlay_draws_stroke_from_aim_point_then_erases_and_undoes(app_env, pos
     control.timer.stop()
     seq = 0
 
-    def show(pose, tip_shift=(0.0, 0.0), palm_shift=0):
+    def show(pose, shift=(0.0, 0.0)):
         nonlocal seq
         seq += 1
-        out = poses[pose]
-        tracker.tip = (out.tip[0] + tip_shift[0], out.tip[1] + tip_shift[1])
-        tracker.tip_time, tracker.active = clock.now, out.active
-        f = pframe(seq, out, palm_shift)
-        tracker.pinch_frame = replace(f, time=clock.now)
+        f = pinch_frame(seq, pose, time=clock.now, shift=shift)
+        tracker.tip = (f.tip[0] / 121, f.tip[1] / 171)    # 처리 해상도 121x171 영역이 화면 전체라고 본다
+        tracker.tip_time, tracker.active = clock.now, f.pointing_tip is not None
+        tracker.pinch_frame = f
         for _ in range(2):
             control.tick()
             clock.now += 1 / 60
 
-    for pose in [AIM] * 6 + PEN_DOWN[:10]:     # 처음 몇 프레임은 레이저가 나타나는(페이드 인) 시간
+    for pose in ["point"] * 6 + PEN_DOWN[:12]:     # 처음 몇 프레임은 레이저가 나타나는(페이드 인) 시간
         show(pose)
+    assert laser.ring == "armed"
     anchor = (laser.pos.x(), laser.pos.y())
-    for pose in PEN_DOWN[10:]:
+    for pose in PEN_DOWN[12:]:
         show(pose)
-    assert control.draw.pen and len(laser.strokes) == 1
+    assert control.draw.pen and len(laser.strokes) == 1 and laser.ring == "pen"
     start = laser.strokes[0][0]
     assert (start.x(), start.y()) == anchor
     for i in range(1, 11):                       # 꼬집은 채로 오른쪽으로 이동
-        show(CLOSED, tip_shift=(0.01 * i, 0.0), palm_shift=2 * i)
+        show("pinched", shift=(2.0 * i, 0.0))
     stroke = laser.strokes[0]
     assert len(stroke) > 3 and stroke[-1].x() > start.x() + 0.05 * laser.width()
     first = stroke[1]
     assert abs(first.x() - start.x()) < 0.02 * laser.width()  # 시작에서 튀지 않는다
-    show(OPEN)
-    show(OPEN)
+    show("open", shift=(20.0, 0.0))
+    show("open", shift=(20.0, 0.0))
     assert not control.draw.pen
+    show("point", shift=(20.0, 0.0))             # 꼬집은 직후에는 한 번 풀어야 주먹 지우기가 된다
     for _ in range(25):
-        show(FIST)
+        show("fist", shift=(20.0, 0.0))
     assert laser.strokes == []
     laser.undo_ink()
     assert len(laser.strokes) == 1

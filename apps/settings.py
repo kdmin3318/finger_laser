@@ -50,10 +50,10 @@ def euro_params(smoothing):
     return 3.0 * (1 / 3.0) ** ((s - 1) / 4) if s <= 5 else 1.0 * 0.25 ** ((s - 5) / 5), 0.007
 
 
-def pinch_thresholds(sensitivity):
-    """꼬집기 민감도 -> (벌림 OPEN, 모음 CLOSE) 비율. 5 가 기존 기본값(1.65, 0.85).
+def pinch_close_ratio(sensitivity):
+    """꼬집기 민감도 -> PinchGesture.CLOSE (벌렸을 때 손끝 거리 대비 닫힘으로 보는 비율). 5 가 기본값 0.85.
 
-    예민할수록 덜 벌려도 벌림으로 보고, 덜 붙여도 모은 것으로 본다.
+    예민할수록 검지를 덜 접어도 붙인 것으로 본다(1 -> 0.75, 10 -> 0.92).
     """
     k = (min(max(sensitivity, 1), 10) - 5) / 5      # -0.8 ~ 1
-    return 1.65 * (1 - 0.15 * k), 0.85 * (1 + 0.2 * k)
+    return 0.85 + (0.07 if k > 0 else 0.125) * k
