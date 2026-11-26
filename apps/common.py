@@ -14,21 +14,48 @@ SAMPLE_BOX = (0.72, 0.4, 0.9, 0.62)       # 손바닥을 대는 상자(정규화
 POINT_ROI = (0.66, 0.12, 0.94, 0.47)      # 화면 전체에 대응시키는 영역. 세션에서 검지 끝이 움직인 범위 기준
 
 
-def open_camera(index=0, width=1280, height=720):
+def open_camera(index=0, width=1280, height=720, fps=None, mjpeg=False):
     # 이 노트북에서는 MSMF 가 DirectShow 보다 빨랐다(0.5s vs 1.1s). 실패하면 DirectShow 로.
+    verify_frames = fps is not None or mjpeg
+    profiles = [(width, height, fps, mjpeg)]
+    if verify_frames:
+        profiles += [(640, 480, fps, False), (1280, 720, None, False)]
+    profiles = list(dict.fromkeys(profiles))
     for name, backend in (("MSMF", cv2.CAP_MSMF), ("DSHOW", cv2.CAP_DSHOW)):
-        print(f"웹캠 여는 중... ({name})", flush=True)
-        cap = cv2.VideoCapture(index, backend)
-        if cap.isOpened():
-            break
-        cap.release()
-    else:
-        raise RuntimeError(f"웹캠 {index}번을 열 수 없습니다. 다른 앱이 카메라를 쓰고 있는지 확인하세요.")
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    print(f"웹캠 열림: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
-          f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}", flush=True)
-    return cap
+        for pw, ph, pfps, pmjpeg in profiles:
+            print(f"웹캠 여는 중... ({name}, {pw}x{ph}, {'MJPG' if pmjpeg else '기본 형식'})", flush=True)
+            cap = cv2.VideoCapture(index, backend)
+            if not cap.isOpened():
+                cap.release()
+                break
+            try:
+                if pmjpeg:
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, pw)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, ph)
+                if pfps is not None:
+                    cap.set(cv2.CAP_PROP_FPS, pfps)
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                if verify_frames:
+                    decoded = False
+                    for _ in range(3):
+                        ok, probe = cap.read()
+                        if (ok and isinstance(probe, np.ndarray) and probe.ndim == 3
+                                and probe.shape[2] == 3 and probe.size > 0):
+                            decoded = True
+                            break
+                    if not decoded:
+                        print("이 촬영 설정에서 프레임을 읽지 못해 다른 설정으로 재시도합니다.", flush=True)
+                        cap.release()
+                        continue
+                print(f"웹캠 열림: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
+                      f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}"
+                      + (f" · 요청 {pfps:g}fps / 장치 보고 {cap.get(cv2.CAP_PROP_FPS):g}fps" if pfps is not None else ""), flush=True)
+                return cap
+            except cv2.error:
+                cap.release()
+                continue
+    raise RuntimeError(f"웹캠 {index}번에서 영상을 읽을 수 없습니다. 다른 앱의 카메라 점유와 카메라 권한을 확인하세요.")
 
 
 def norm_rect_px(rect, w, h):
