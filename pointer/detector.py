@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import color, morph, segment, shape
+from .pinch import fingertip_pair
 
 
 @dataclass
@@ -30,6 +31,7 @@ class Detection:
     circle_r: float = 0.0
     tip_px: tuple | None = None
     timings: dict = field(default_factory=dict)
+    pair: tuple | None = None         # 꼬집기 옵션에서만 찾는 (검지 후보, 엄지 후보), 처리 좌표
 
     @property
     def active(self):
@@ -40,7 +42,7 @@ class Detection:
 class ClassicDetector:
     def __init__(self, region=(0.0, 0.0, 1.0, 1.0), scale=4, skin=None,
                  skin_thresh=0.12, open_r=1, close_r=2, min_area=0.01, circle_factor=2.0,
-                 finger_min_width=0.4):
+                 finger_min_width=0.4, pinch=False):
         self.region = region            # 탐색 영역(정규화). 밖은 보지 않는다(얼굴 제외용)
         self.scale = scale              # 처리 해상도 축소 배율
         self.skin = skin or segment.SkinModel.fallback()
@@ -53,6 +55,7 @@ class ClassicDetector:
         self.finger_min_width = finger_min_width  # 손바닥 반경 대비 손가락 최소 폭(마디 혹 제거)
         self.bg = segment.BackgroundModel()
         self.prev_center = None
+        self.pinch = pinch
 
     # ---- 준비 단계 ----
     def _crop(self, frame):
@@ -124,11 +127,16 @@ class ClassicDetector:
             if palm is not None:
                 cx, cy, r = palm
                 det.palm = palm
-                det.defects = shape.convexity_defects(contour, hull, min_depth=max(2.0, 0.8 * r))
+                deep = max(2.0, 0.8 * r)
+                # 가까워진 두 손끝 사이에는 얕은 골만 남기도 한다. 기존 미리보기는 깊은 결함만 표시.
+                defects = shape.convexity_defects(contour, hull, min_depth=max(1.5, 0.20 * r) if self.pinch else deep)
+                det.defects = [d for d in defects if d[3] >= deep] if self.pinch else defects
                 radius = self.circle_factor * max(r, 1.0)
                 det.circle_r = radius
                 det.fingers, segs = shape.count_fingers(hand, cx, cy, radius, palm_r=r,
                                                         min_width=self.finger_min_width)
+                if self.pinch:
+                    det.pair = fingertip_pair(contour, defects, palm, det.fingers, hand.shape)
                 tx, ty = shape.find_tip(contour, cx, cy, segs, radius)
                 det.tip_px = (tx, ty)
                 s = self.scale
