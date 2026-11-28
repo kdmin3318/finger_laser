@@ -6,13 +6,18 @@
 - 카메라 좌표 -> 화면 좌표: 9점 캘리브레이션(c)을 했으면 그 호모그래피, 안 했으면
   카메라 안의 노란 사각형(ROI)을 화면 전체로 늘리는 선형 대응.
 
+- (classic, 선택) --swipe: 손바닥을 편 채 좌우로 쓸어 슬라이드 넘기기(→/← 키 입력)
+- (classic, 선택) --draw: 꼬집은 채로 움직여 판서, 주먹을 쥐고 있으면 전부 지우기
+
 조작(컨트롤 창이 선택된 상태에서):
   q/ESC 종료, Space 레이저 켜기/끄기, p 미리보기, g 검지 조건 켜기/끄기
   c 9점 캘리브레이션 시작(진행 중 ESC 로 취소), x 캘리브레이션 지우기
   (classic) b 배경 저장(손 빼고), s 피부색 샘플(하늘색 상자에 손바닥)
+  (--draw) e 판서 전부 지우기, z 되돌리기(마지막 선 또는 지우기)
 실행 예: python -m apps.overlay                       (classic, 주 모니터)
         python -m apps.overlay --detector mediapipe
         python -m apps.overlay --screen 1             (두 번째 모니터, 예: 프로젝터 확장 화면)
+        python -m apps.overlay --swipe keys --draw    (발표용: 스와이프 넘기기 + 판서)
 """
 import argparse
 import json
@@ -26,7 +31,7 @@ from collections import deque
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QLineF, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -34,13 +39,19 @@ from apps.common import (DATA, DEFAULT_REGION, POINT_ROI, SAMPLE_BOX, SKIN_PATH,
                          open_camera, proc_to_frame)
 from pointer.calib import HoldCollector, apply_homography, find_homography, grid_targets, reprojection_error
 from pointer.detector import ClassicDetector
+from pointer.draw import DrawGesture
 from pointer.filters import OneEuro2D
 from pointer.pinch import PinchFrame, PinchGesture
 from pointer.segment import SkinModel
+from pointer.swipe import SwipeFrame, SwipeGesture
 
 LOST_TIMEOUT = 0.15  # 손을 이 시간(s) 이상 못 찾으면 점을 서서히 끈다
 SMOOTH_TIME = 0.06   # 스프링 평활 시간(s). 작을수록 빠르게 따라오고, 클수록 부드럽다
 GLOW_RADIUS = 34     # 레이저 빛 번짐 반경(px)
+INK_COLOR = QColor(255, 214, 0)   # 판서 색(노랑): 빨간 레이저와 구별되고 흰/어두운 슬라이드 모두에서 보인다
+INK_WIDTH = 6.0
+INK_MIN_STEP = 1.5   # 펜이 이 거리(px)보다 덜 움직이면 점을 추가하지 않는다
+SWIPE_MAX_AGE = 0.3  # 이보다 오래된 스와이프 이벤트(UI 멈춤 등)는 버린다
 PREVIEW_WIDTH = 960  # 미리보기 원본 폭. 창 크기에 맞춰 Qt 에서 축소/확대한다
 # 1€ 필터(화면 px 단위). min_cutoff 를 낮추면 정지 시 떨림이 줄고, beta 를 높이면 빠른 움직임 지연이 준다
 EURO_MIN_CUTOFF = 1.0
@@ -68,9 +79,10 @@ def smooth_damp(cur, target, vel, smooth_time, dt):
 class Tracker(threading.Thread):
     """카메라 + 손 추적을 별도 스레드에서 돌리고 최신 결과만 보관한다."""
 
-    def __init__(self, roi, make_detector):
+    def __init__(self, roi, make_detector, camera=0):
         super().__init__(daemon=True)
         self.roi = roi
+        self.camera = camera
         self.make_detector = make_detector
         self.detector = None
         self.commands = []       # UI 스레드 -> 추적 스레드 요청("bg", "skin")
@@ -83,14 +95,17 @@ class Tracker(threading.Thread):
         self.tip = None          # (x, y) 정규화 좌표, 좌우 반전된 화면 기준
         self.tip_time = 0.0
         self.pinch_frame = None
+        self.swipe = None        # SwipeGesture (--swipe 일 때만). 카메라 프레임마다 추적 스레드에서 갱신
+        self.swipe_events = deque()
         self.preview = None      # 미리보기용 RGB 프레임
         self.fps = 0.0
         self.want_preview = True
         self.error = None
+        self.recorder = None     # apps.diag.Recorder (진단 녹화 중일 때만)
 
     def run(self):
         try:
-            cap = open_camera()
+            cap = open_camera(self.camera)
             self.detector = self.make_detector()
         except Exception as e:  # 컨트롤 창에 에러를 띄우기 위해 보관
             self.error = str(e)
@@ -109,6 +124,9 @@ class Tracker(threading.Thread):
                 frame = np.ascontiguousarray(frame[:, ::-1])  # 거울 모드
                 if classic:
                     self._handle_commands(frame)
+                    recorder = self.recorder
+                    if recorder is not None:
+                        recorder.add(seq, captured, frame, self.detector)
                 out = self.detector.detect(frame)
 
                 now = time.perf_counter()
@@ -119,7 +137,14 @@ class Tracker(threading.Thread):
                 with self.lock:
                     if classic and self.detector.pinch:
                         self.pinch_frame = PinchFrame(seq, captured, out.palm,
-                                                      out.tip_px if out.active else None, out.pair)
+                                                      out.tip_px if out.active else None, out.pair,
+                                                      out.fingers, out.tip_px, out.open_hand)
+                    if classic and self.swipe is not None:
+                        width = out.raw_mask.shape[1] if out.raw_mask is not None else 0
+                        swipe = self.swipe.update(SwipeFrame(seq, captured, out.palm, out.fingers, width,
+                                                             out.open_hand))
+                        if swipe is not None:
+                            self.swipe_events.append((swipe, captured))
                     if out.tip is not None:
                         self.tip, self.tip_time = out.tip, now
                     self.active, self.fingers = out.active, out.fingers
@@ -139,7 +164,7 @@ class Tracker(threading.Thread):
                 self.bg_capturing = True
             elif cmd == "skin":
                 det.sample_skin(frame, SAMPLE_BOX)
-                SKIN_PATH.parent.mkdir(exist_ok=True)
+                SKIN_PATH.parent.mkdir(parents=True, exist_ok=True)
                 det.skin.save(SKIN_PATH)
         if self.bg_capturing and det.add_background(frame):
             self.bg_capturing = False
@@ -172,6 +197,11 @@ class Tracker(threading.Thread):
     def latest(self):
         with self.lock:
             return self.tip, self.tip_time, self.active, self.preview, self.fps, self.pinch_frame
+
+    def pop_swipes(self):
+        with self.lock:
+            events, self.swipe_events = list(self.swipe_events), deque()
+        return events
 
 
 def map_to_screen(tip, roi, width, height, homography=None):
@@ -223,12 +253,128 @@ class LaserOverlay(QWidget):
         self.last_t = time.perf_counter()
         self.dirty = None                # 직전에 그린 영역(지울 때 필요)
         self.calib_view = None           # 캘리브레이션 중이면 표적/진행 상태(dict)
+        self.strokes = []                # 판서: 선마다 QPointF 목록
+        self.undo_stack = []             # ("stroke", None) 또는 ("clear", 지우기 전 선 목록)
+        self.ink = None                  # 선을 미리 그려 두는 투명 이미지(매 프레임 다시 그리지 않게)
+        self.drawing = False
+        self.color = QColor(255, 20, 20)  # 레이저 색(메뉴바 앱 설정에서 바꾼다)
+        self.size = 1.0                  # 레이저 크기 배율
+        self.show_dot = True             # False 면 점만 숨긴다(판서 선, 캘리브레이션 화면은 그대로)
+        self.ring = None                 # 점 둘레 표시: "ready" 조준 완료, "armed" 엄지 벌림 인식, "pen" 판서 중
+        self.toast_text, self.toast_until = "", 0.0   # 화면 아래 잠깐 뜨는 안내
+
+    # ---- 안내 문구 ----
+    def toast(self, text, seconds=2.0):
+        self.toast_text, self.toast_until = text, time.perf_counter() + seconds
+        self.update(self._toast_rect())
+
+    def _toast_rect(self):
+        w = min(self.width() - 40, 1000)
+        return QRect((self.width() - w) // 2, int(self.height() * 0.8), w, 104)   # 두 줄까지
+
+    def _paint_toast(self):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont()
+        font.setPointSize(20)
+        font.setBold(True)
+        p.setFont(font)
+        area = QRectF(self._toast_rect())
+        flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+        box = p.boundingRect(area.adjusted(24, 0, -24, 0), flags, self.toast_text).adjusted(-24, -12, 24, 12)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 185))
+        p.drawRoundedRect(box.intersected(area), 16, 16)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(area.adjusted(24, 0, -24, 0), flags, self.toast_text)
+        p.end()
+
+    # ---- 판서 ----
+    def _ink_image(self):
+        dpr = self.devicePixelRatioF()
+        size = (round(self.width() * dpr), round(self.height() * dpr))
+        if self.ink is None or (self.ink.width(), self.ink.height()) != size:
+            self.ink = QImage(*size, QImage.Format.Format_ARGB32_Premultiplied)
+            self.ink.setDevicePixelRatio(dpr)
+            self._redraw_ink()
+        return self.ink
+
+    def _ink_painter(self):
+        p = QPainter(self._ink_image())
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(INK_COLOR, INK_WIDTH, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        return p
+
+    def _redraw_ink(self):
+        self.ink.fill(Qt.GlobalColor.transparent)
+        p = self._ink_painter()
+        for stroke in self.strokes:
+            if len(stroke) == 1:
+                p.drawPoint(stroke[0])
+            else:
+                p.drawPolyline(stroke)
+        p.end()
+        self.update()
+
+    def begin_stroke(self, pt):
+        self.strokes.append([QPointF(pt)])
+        self.undo_stack.append(("stroke", None))
+        self.drawing = True
+        p = self._ink_painter()
+        p.drawPoint(pt)
+        p.end()
+        self._update_around(pt, pt)
+
+    def extend_stroke(self, pt):
+        if not self.drawing:
+            return
+        stroke = self.strokes[-1]
+        last = stroke[-1]
+        if math.hypot(pt.x() - last.x(), pt.y() - last.y()) < INK_MIN_STEP:
+            return
+        stroke.append(QPointF(pt))
+        p = self._ink_painter()
+        p.drawLine(QLineF(last, pt))
+        p.end()
+        self._update_around(last, pt)
+
+    def end_stroke(self):
+        self.drawing = False
+
+    def clear_ink(self):
+        if not self.strokes:
+            return False
+        self.undo_stack.append(("clear", self.strokes))
+        self.strokes, self.drawing = [], False
+        self._redraw_ink()
+        return True
+
+    def undo_ink(self):
+        if not self.undo_stack:
+            return False
+        kind, before = self.undo_stack.pop()
+        if kind == "clear":
+            self.strokes = before
+        elif self.strokes:
+            self.strokes.pop()
+        self.drawing = False
+        self._redraw_ink()
+        return True
+
+    def _update_around(self, a, b):
+        m = INK_WIDTH + 2
+        self.update(QRect(int(min(a.x(), b.x()) - m), int(min(a.y(), b.y()) - m),
+                          int(abs(a.x() - b.x()) + 2 * m), int(abs(a.y() - b.y()) + 2 * m)))
 
     def step(self, target, visible):
         """렌더 타이머마다 호출. target 쪽으로 부드럽게 이동하고 페이드를 갱신한다."""
         now = time.perf_counter()
         dt = min(now - self.last_t, 0.05)
         self.last_t = now
+        if self.toast_text and now >= self.toast_until:
+            self.toast_text = ""
+            self.update(self._toast_rect())
         if target is not None:
             if self.pos is None or self.alpha < 0.05:
                 self.pos = QPointF(target)  # 다시 나타날 때는 바로 그 자리에서 시작
@@ -262,18 +408,27 @@ class LaserOverlay(QWidget):
             return None
         xs = [p.x() for p in self.trail] + [self.pos.x()]
         ys = [p.y() for p in self.trail] + [self.pos.y()]
-        m = GLOW_RADIUS * 1.1 + 4
+        m = GLOW_RADIUS * self.size * 1.1 + 4
         return QRect(int(min(xs) - m), int(min(ys) - m),
                      int(max(xs) - min(xs) + 2 * m), int(max(ys) - min(ys) + 2 * m))
 
-    def paintEvent(self, _):
+    def paintEvent(self, e):
         if self.calib_view is not None:
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             self._paint_calibration(p, self.calib_view)
             p.end()
             return
-        if self.pos is None or self.alpha <= 0.01:
+        if self.strokes:
+            p = QPainter(self)
+            r, ink = e.rect(), self._ink_image()
+            dpr = ink.devicePixelRatio()
+            p.drawImage(QRectF(r), ink,
+                        QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr))
+            p.end()
+        if self.toast_text and e.rect().intersects(self._toast_rect()):
+            self._paint_toast()
+        if self.pos is None or self.alpha <= 0.01 or not self.show_dot:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -284,12 +439,21 @@ class LaserOverlay(QWidget):
         n = len(self.trail)
         for i, pt in enumerate(list(self.trail)[:-1]):
             k = (i + 1) / n
-            self._glow(p, pt, radius=10 * k + 4, strength=0.35 * k * k * self.alpha, core=False)
+            self._glow(p, pt, radius=(10 * k + 4) * self.size, strength=0.35 * k * k * self.alpha, core=False)
 
         # 본체: 미세하게 깜빡이는 빛 번짐 + 하얗게 타는 중심
-        flicker = 1.0 + random.uniform(-0.06, 0.06)
+        flicker = (1.0 + random.uniform(-0.06, 0.06)) * self.size
         self._glow(p, self.pos, radius=GLOW_RADIUS * flicker, strength=0.55 * self.alpha, core=False)
         self._glow(p, self.pos, radius=11 * flicker, strength=1.0 * self.alpha, core=True)
+        if self.ring is not None:
+            # 꼬집기 진행을 눈으로 알 수 있게: 얇은 고리(조준 완료) -> 굵은 고리(엄지 벌림 인식) -> 노란 고리(판서 중)
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            ring = QColor(INK_COLOR) if self.ring == "pen" else QColor(255, 255, 255)
+            ring.setAlpha(int(235 * min(self.alpha, 1.0)))
+            p.setPen(QPen(ring, 1.5 if self.ring == "ready" else 4))
+            radius = (16 if self.ring == "pen" else 22) * self.size
+            p.drawEllipse(self.pos, radius, radius)
         p.end()
 
     def _paint_calibration(self, p, cv):
@@ -348,19 +512,20 @@ class LaserOverlay(QWidget):
             p.drawText(rect, Qt.AlignmentFlag.AlignHCenter, text)
             y += 40
 
-    @staticmethod
-    def _glow(p, center, radius, strength, core):
+    def _glow(self, p, center, radius, strength, core):
         g = QRadialGradient(center, radius)
         a = int(255 * min(strength, 1.0))
+        r, gr, b = self.color.red(), self.color.green(), self.color.blue()
         if core:
+            light = lambda c: c + (255 - c) * 2 // 5   # 중심 쪽은 색을 하얗게 섞는다
             g.setColorAt(0.0, QColor(255, 255, 255, a))
-            g.setColorAt(0.35, QColor(255, 120, 120, a))
-            g.setColorAt(0.7, QColor(255, 20, 20, int(a * 0.8)))
-            g.setColorAt(1.0, QColor(255, 0, 0, 0))
+            g.setColorAt(0.35, QColor(light(r), light(gr), light(b), a))
+            g.setColorAt(0.7, QColor(r, gr, b, int(a * 0.8)))
+            g.setColorAt(1.0, QColor(r, gr, b, 0))
         else:
-            g.setColorAt(0.0, QColor(255, 30, 30, a))
-            g.setColorAt(0.4, QColor(255, 0, 0, int(a * 0.35)))
-            g.setColorAt(1.0, QColor(255, 0, 0, 0))
+            g.setColorAt(0.0, QColor(r, gr, b, a))
+            g.setColorAt(0.4, QColor(r, gr, b, int(a * 0.35)))
+            g.setColorAt(1.0, QColor(r, gr, b, 0))
         p.setBrush(g)
         p.drawEllipse(center, radius, radius)
 
@@ -368,13 +533,17 @@ class LaserOverlay(QWidget):
 class ControlWindow(QWidget):
     """카메라 미리보기와 상태 표시. 이 창을 닫으면 전체가 종료된다."""
 
-    def __init__(self, tracker, overlay, roi, gate=True, classic=True, pinch_mode="off"):
+    def __init__(self, tracker, overlay, roi, gate=True, classic=True, pinch_mode="off",
+                 swipe_mode="off", draw=False):
         super().__init__()
         self.tracker, self.overlay, self.roi = tracker, overlay, roi
         self.gate, self.classic = gate, classic
         self.pinch_mode = pinch_mode
         self.gesture = PinchGesture() if pinch_mode != "off" else None
         self.click_count = 0
+        self.swipe_mode, self.swipe_count = swipe_mode, 0
+        self.draw = DrawGesture() if draw else None   # 꼬집기 클릭과 동시에 쓰지 않는다(main 에서 막음)
+        self.pen_offset = None
         self.euro = OneEuro2D(min_cutoff=EURO_MIN_CUTOFF, beta=EURO_BETA)
         self.last_sample_t, self.target = None, None
         geo = overlay.geometry()
@@ -385,7 +554,8 @@ class ControlWindow(QWidget):
         self.notice, self.notice_until = "", 0.0
         self.setWindowTitle("레이저 포인터 컨트롤 (q 종료, Space 켜기/끄기, p 미리보기, g 검지 조건, "
                             "c 캘리브레이션, x 캘리브레이션 지우기"
-                            + (", b 배경, s 피부색)" if classic else ")"))
+                            + (", b 배경, s 피부색" if classic else "")
+                            + (", e 판서 지우기, z 되돌리기)" if draw else ")"))
         self.video = QLabel("카메라 준비 중...")
         # 창 크기를 바꾸면 미리보기도 비율을 유지하며 따라 커진다(최대화 가능)
         self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -412,11 +582,26 @@ class ControlWindow(QWidget):
         tip, tip_time, active, preview, fps, pinch_frame = self.tracker.latest()
         found = tip is not None and time.perf_counter() - tip_time < LOST_TIMEOUT
         visible = found and (active or not self.gate)
-        locked = self._pinch_step(pinch_frame) if self.gesture else False
+        if self.gesture:
+            locked = self._pinch_step(pinch_frame)
+        elif self.draw:
+            locked = self._draw_step(pinch_frame, tip, tip_time, found)
+        else:
+            locked = False
+        self._swipe_step()
+        pinch = self.gesture or (self.draw.pinch if self.draw else None)
+        if found and pinch is not None and pinch.tracking:
+            visible = True   # 엄지를 벌린 채 조준하는 중: 손가락이 2개여도 점이 검지 끝을 따라간다
+        self.overlay.ring = ("pen" if self.draw is not None and self.draw.pen
+                             else None if pinch is None
+                             else "armed" if pinch.phase != "aim"
+                             else "ready" if pinch.aim_ready else None)
         if self.cal is not None:
             self._calibration_step(tip if visible else None, tip_time, found)
             visible = False
-        if visible and not locked:
+        if self.draw is not None and self.draw.pen:
+            pass                            # 펜 위치는 _draw_step 이 target 으로 정했다
+        elif visible and not locked:
             if tip_time != self.last_sample_t:  # 새 카메라 샘플이 왔을 때만 필터 갱신
                 self.last_sample_t = tip_time
                 geo = self.overlay.geometry()
@@ -428,7 +613,7 @@ class ControlWindow(QWidget):
             self.target = None
         self.overlay.step(self.target, visible or locked)
 
-        if preview is not None and self.tracker.want_preview:
+        if preview is not None and self.tracker.want_preview and self.isVisible():
             h, w = preview.shape[:2]
             qimg = QImage(preview.data, w, h, 3 * w, QImage.Format.Format_RGB888)
             pix = QPixmap.fromImage(qimg).scaled(
@@ -437,7 +622,9 @@ class ControlWindow(QWidget):
             self.video.setPixmap(pix)
         state = "켜짐" if self.overlay.enabled else "꺼짐"
         hand = ("검지 인식" if visible else "손 인식(검지만 세우면 켜짐)") if found else "손 없음"
-        if locked:
+        if self.draw is not None and self.draw.pen:
+            hand = "판서 중(엄지를 벌리면 펜 뗌)"
+        elif locked:
             hand = "꼬집기 조준점 고정"
         extra = ""
         if self.classic:
@@ -449,6 +636,10 @@ class ControlWindow(QWidget):
         if self.gesture:
             mode = "모의" if self.pinch_mode == "mock" else "Windows 실제"
             extra += f" · {mode} 클릭 {self.click_count}회 ({self.gesture.phase})"
+        if self.draw:
+            extra += f" · 판서 {len(self.overlay.strokes)}획"
+        if self.swipe_mode != "off":
+            extra += f" · {'모의 ' if self.swipe_mode == 'mock' else ''}넘기기 {self.swipe_count}회"
         if self.homography is not None:
             mapping = f"캘리브레이션 사용 중(평균 오차 {self.calib_err:.0f}px, 초록 영역 = 화면 전체)"
         else:
@@ -485,6 +676,69 @@ class ControlWindow(QWidget):
     def _cancel_pinch(self):
         if self.gesture:
             self.gesture.cancel()
+        if self.draw:
+            if self.draw.pen:
+                self._apply_draw_event(self.draw._pen_up())
+            self.draw.pinch.cancel()
+
+    # ---- 판서 ----
+    def _draw_step(self, frame, tip, tip_time, found):
+        overlay = self.overlay
+        dot = (overlay.pos.x(), overlay.pos.y()) if overlay.pos is not None and overlay.alpha > 0.6 else None
+        allowed = overlay.enabled and self.cal is None and not self.tracker.bg_capturing
+        self._apply_draw_event(self.draw.update(frame, time.perf_counter(), dot, allowed))
+        if self.draw.pen and found and tip_time != self.last_sample_t:
+            self.last_sample_t = tip_time
+            geo = overlay.geometry()
+            raw = map_to_screen(tip, self.roi, geo.width(), geo.height(), self.homography)
+            if self.pen_offset is None:
+                # 꼬집은 손의 윤곽 끝은 조준하던 검지 끝과 다른 곳이다. 첫 샘플을 조준점에 맞춰 선이 튀지 않게
+                self.pen_offset = self.target - raw
+                self.euro.reset()
+            x, y = self.euro(raw.x() + self.pen_offset.x(), raw.y() + self.pen_offset.y(), tip_time)
+            x, y = min(max(x, 0.0), geo.width()), min(max(y, 0.0), geo.height())
+            self.target = QPointF(x, y)
+            overlay.extend_stroke(self.target)
+        return self.draw.pen or self.draw.anchor is not None
+
+    def _apply_draw_event(self, event):
+        if event is None:
+            return
+        if event[0] == "down":
+            self.target = QPointF(*event[1])
+            self.pen_offset = None
+            self.overlay.begin_stroke(self.target)
+        elif event[0] == "up":
+            self.overlay.end_stroke()
+            self.euro.reset()
+            self.target = None
+        elif event[0] == "erase":
+            if self.overlay.clear_ink():
+                self._notify("판서를 모두 지웠습니다 (z 로 되돌리기)")
+
+    # ---- 스와이프 ----
+    def _swipe_step(self):
+        events = self.tracker.pop_swipes()
+        if self.swipe_mode == "off":
+            return
+        now = time.perf_counter()
+        for direction, t in events:
+            # 판서·캘리브레이션 중, 레이저를 끈 상태, 오래된 이벤트는 넘기지 않는다
+            if (now - t > SWIPE_MAX_AGE or not self.overlay.enabled or self.cal is not None
+                    or (self.draw is not None and self.draw.pen)):
+                continue
+            if self.swipe_mode == "keys":
+                from apps.keys import press
+                try:
+                    press(direction)
+                except (OSError, ValueError) as err:
+                    self.swipe_mode = "off"
+                    self._notify(f"슬라이드 넘기기 중지: {err}", seconds=30)
+                    return
+            self.swipe_count += 1
+            label = "다음 →" if direction == "next" else "← 이전"
+            mode = "모의 " if self.swipe_mode == "mock" else ""
+            self._notify(f"[{mode}슬라이드 {label} #{self.swipe_count}]", seconds=2)
 
     # ---- 9점 캘리브레이션 ----
     def start_calibration(self):
@@ -567,7 +821,7 @@ class ControlWindow(QWidget):
         record = dict(H=h.tolist(), width=geo.width(), height=geo.height(), mean_err_px=err,
                       cam=[list(c) for c in cal["cam"]], targets=[list(t) for t in cal["targets"]],
                       created=time.strftime("%Y-%m-%d %H:%M:%S"))
-        DATA.mkdir(exist_ok=True)
+        DATA.mkdir(parents=True, exist_ok=True)
         if not np.isfinite(err) or err > CALIB_MAX_ERR * diag:
             (DATA / "calibration_failed.json").write_text(json.dumps(record, ensure_ascii=False, indent=1),
                                                           encoding="utf-8")
@@ -593,7 +847,7 @@ class ControlWindow(QWidget):
     def keyPressEvent(self, e):
         k = e.key()
         if k in (Qt.Key.Key_Escape, Qt.Key.Key_C, Qt.Key.Key_X, Qt.Key.Key_Space,
-                 Qt.Key.Key_G, Qt.Key.Key_B, Qt.Key.Key_S):
+                 Qt.Key.Key_G, Qt.Key.Key_B, Qt.Key.Key_S, Qt.Key.Key_E, Qt.Key.Key_Z):
             self._cancel_pinch()
         if k == Qt.Key.Key_Escape and self.cal is not None:
             self.cancel_calibration()
@@ -615,6 +869,11 @@ class ControlWindow(QWidget):
             self.tracker.commands.append("bg")
         elif self.classic and k == Qt.Key.Key_S:
             self.tracker.commands.append("skin")
+        elif self.draw and k == Qt.Key.Key_E:
+            if self.overlay.clear_ink():
+                self._notify("판서를 모두 지웠습니다 (z 로 되돌리기)")
+        elif self.draw and k == Qt.Key.Key_Z:
+            self.overlay.undo_ink()
 
     def closeEvent(self, e):
         self.tracker.stop_event.set()
@@ -636,15 +895,22 @@ def main():
     ap.add_argument("--no-gate", action="store_true", help="검지 하나 조건 없이 손끝이 보이면 항상 표시")
     ap.add_argument("--pinch-click", choices=("off", "mock", "windows"), default="off",
                     help="classic 꼬집기 좌클릭: off(기본), mock(표시/기록만), windows(실측 뒤 실제 입력)")
+    ap.add_argument("--swipe", choices=("off", "mock", "keys"), default="off",
+                    help="손바닥을 편 채 좌우로 쓸어 슬라이드 넘기기: off(기본), mock(표시만), keys(→/← 키 입력)")
+    ap.add_argument("--draw", action="store_true",
+                    help="판서: 꼬집은 채로 움직이면 선, 엄지를 벌리면 펜 뗌, 주먹 유지하면 전부 지우기")
     args = ap.parse_args()
-    if args.pinch_click != "off" and args.detector != "classic":
-        ap.error("꼬집기 클릭은 classic 전용입니다 (MediaPipe는 비교용)")
+    gestures = args.pinch_click != "off" or args.swipe != "off" or args.draw
+    if gestures and args.detector != "classic":
+        ap.error("꼬집기 클릭, 스와이프, 판서는 classic 전용입니다 (MediaPipe는 비교용)")
+    if args.draw and args.pinch_click != "off":
+        ap.error("--draw 와 --pinch-click 은 같은 꼬집기 동작을 쓰므로 하나만 켜세요")
     if args.pinch_click == "windows" and sys.platform != "win32":
         ap.error("실제 클릭은 Windows 전용입니다. 모의 검증에는 --pinch-click mock 을 쓰세요.")
 
     if args.detector == "classic":
         def make_detector():
-            det = ClassicDetector(region=tuple(args.region), pinch=args.pinch_click != "off")
+            det = ClassicDetector(region=tuple(args.region), pinch=args.pinch_click != "off" or args.draw)
             if SKIN_PATH.exists():
                 det.skin = SkinModel.load(SKIN_PATH)
             return det
@@ -661,11 +927,14 @@ def main():
     screen = screens[args.screen] if args.screen is not None else QGuiApplication.primaryScreen()
 
     tracker = Tracker(tuple(args.roi), make_detector)
+    if args.swipe != "off":
+        tracker.swipe = SwipeGesture()
     tracker.start()
     overlay = LaserOverlay(screen)
     overlay.show()
     control = ControlWindow(tracker, overlay, tuple(args.roi), gate=not args.no_gate,
-                            classic=args.detector == "classic", pinch_mode=args.pinch_click)
+                            classic=args.detector == "classic", pinch_mode=args.pinch_click,
+                            swipe_mode=args.swipe, draw=args.draw)
     # 슬라이드를 덜 가리도록 컨트롤 창은 화면 오른쪽 아래 구석에 작게
     avail = screen.availableGeometry()
     control.resize(520, 360)

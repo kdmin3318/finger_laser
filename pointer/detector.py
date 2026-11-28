@@ -31,12 +31,22 @@ class Detection:
     circle_r: float = 0.0
     tip_px: tuple | None = None
     timings: dict = field(default_factory=dict)
-    pair: tuple | None = None         # 꼬집기 옵션에서만 찾는 (검지 후보, 엄지 후보), 처리 좌표
+    pair: tuple | None = None         # 꼬집기 옵션에서만 찾는 (검지 후보, 엄지 후보), 처리 좌표. 미리보기 표시용
+    top_width: float = 0.0            # 손바닥 위쪽(손가락 자리)의 손 폭 / 손바닥 반경
+
+    # 손가락을 붙여서 편 손은 손가락 사이가 안 보여 손가락 수로는 1~2개로 세어진다. 폭으로 따로 본다.
+    # 실측(2026-11-26 녹화): 검지 하나 0.5~0.6, 꼬집은 손 0.5~0.8, 편 손 1.65~1.95, 빠르게 움직여 번진 편 손 1.2~1.5
+    OPEN_WIDTH = 1.15
+
+    @property
+    def open_hand(self):
+        """손을 편 상태(손가락 세 개 폭 이상). 손가락을 붙이고 있어도 된다."""
+        return self.fingers >= 3 or self.top_width >= self.OPEN_WIDTH
 
     @property
     def active(self):
         """검지 하나만 폈을 때만 포인터를 켠다."""
-        return self.tip is not None and self.fingers == 1
+        return self.tip is not None and self.fingers == 1 and not self.open_hand
 
 
 class ClassicDetector:
@@ -135,6 +145,7 @@ class ClassicDetector:
                 det.circle_r = radius
                 det.fingers, segs = shape.count_fingers(hand, cx, cy, radius, palm_r=r,
                                                         min_width=self.finger_min_width)
+                det.top_width = self._top_width(hand, cy, r)
                 if self.pinch:
                     det.pair = fingertip_pair(contour, defects, palm, det.fingers, hand.shape)
                 tx, ty = shape.find_tip(contour, cx, cy, segs, radius)
@@ -146,6 +157,14 @@ class ClassicDetector:
 
         self.bg.update(y, cr, cb, morph.dilate(raw | hand, 3))
         return det
+
+    @staticmethod
+    def _top_width(hand, cy, r):
+        """손바닥 중심에서 반경의 1.5~2배 위(손가락 중간 높이) 띠에서 행마다 손 픽셀 수의 중앙값 / 반경."""
+        y0, y1 = max(int(round(cy - 2.0 * r)), 0), max(int(round(cy - 1.5 * r)), 0)
+        if y1 <= y0 or r <= 0:
+            return 0.0
+        return float(np.median(hand[y0:y1].sum(axis=1))) / r
 
     def _pick_hand(self, comps, shape_hw):
         if comps["count"] == 0:
